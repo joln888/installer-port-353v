@@ -1,0 +1,313 @@
+{
+  "schema": 1,
+  "slug": "port",
+  "title": "Port Games Installer",
+  "titles": {
+    "zh-CN": "移植游戏安装器",
+    "zh-TW": "移植遊戲安裝器",
+    "ja": "移植ゲームインストーラー"
+  },
+  "subtitle": "PC / Android Port Launchers",
+  "accent": "#8b5294",
+  "entries": [
+    {
+      "repo": "github.com/gizlet/openbryo-nv",
+      "id": "io.gizlet.openbryo-nv",
+      "name": "Fallout: New Vegas",
+      "names": {
+        "zh-CN": "辐射：新维加斯",
+        "zh-TW": "異塵餘生：新維加斯"
+      },
+      "asset": "gamedata",
+      "kind": "dir",
+      "detect": [
+        {
+          "dirs": [
+            "fallout-new-vegas",
+            "openbryo-nv",
+            "fnv",
+            "FalloutNV"
+          ],
+          "files": [
+            ".openbryo/pack.json",
+            ".openbryo/index.obidx"
+          ]
+        },
+        {
+          "dirs": [
+            "Fallout New Vegas",
+            "Fallout New Vegas enplczru",
+            "Fallout New Vegas Ultimate"
+          ],
+          "root": "Data",
+          "files": [
+            "Data/FalloutNV.esm"
+          ],
+          "checks": [
+            {
+              "file": "Data/FalloutNV.esm",
+              "equals": "TES4",
+              "offset": 0,
+              "min_bytes": 1000000
+            }
+          ],
+          "steam_app_id": 22380
+        },
+        {
+          "dirs": [
+            "fallout-new-vegas",
+            "openbryo-nv",
+            "fnv",
+            "FalloutNV",
+            "Fallout New Vegas"
+          ],
+          "files": [
+            "FalloutNV.esm"
+          ],
+          "checks": [
+            {
+              "file": "FalloutNV.esm",
+              "equals": "TES4",
+              "offset": 0,
+              "min_bytes": 1000000
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "repo": "gizlet.io/idy/gta-sa",
+      "id": "io.gizlet.gta-sa",
+      "name": "Grand Theft Auto: San Andreas",
+      "names": {
+        "zh-CN": "侠盗猎车手：圣安地列斯",
+        "zh-TW": "俠盜獵車手：聖安地列斯"
+      },
+      "asset": "gamedata",
+      "kind": "dir",
+      "detect": [
+        {
+          "dirs": [
+            "gtasa",
+            "gtasa_zh",
+            "gtasa_cn",
+            "gtasa_en",
+            "gta-sa",
+            "GTA San Andreas"
+          ],
+          "files": [
+            "libGTASA.so",
+            "CINFO.BIN",
+            "assets/Fonts/GTALICENSE-REGULAR.TTF"
+          ]
+        },
+        {
+          "dirs": [
+            "gtasa",
+            "gtasa_zh",
+            "gta-sa",
+            "GTA San Andreas"
+          ],
+          "root": "gamedata",
+          "files": [
+            "gamedata/libGTASA.so",
+            "gamedata/CINFO.BIN",
+            "gamedata/assets/Fonts/GTALICENSE-REGULAR.TTF"
+          ]
+        }
+      ]
+    },
+    {
+      "repo": "gizlet.io/idy/pvz-godot",
+      "id": "io.gizlet.pvz-godot",
+      "name": "Plants vs. Zombies (Godot)",
+      "names": {
+        "zh-CN": "植物大战僵尸",
+        "zh-TW": "植物大戰殭屍"
+      },
+      "asset": "game",
+      "kind": "file",
+      "detect": [
+        {
+          "checks": [
+            {
+              "equals": "GDPC",
+              "offset": 0,
+              "max_bytes": 46391584,
+              "min_bytes": 46391584
+            }
+          ],
+          "sha256": [
+            "33923021db4edb1e97a4dca86da863c96b17a90fff13e2037340d4125697c3ab"
+          ],
+          "extensions": [
+            ".pck"
+          ]
+        }
+      ]
+    },
+    {
+      "repo": "gizlet.io/idy/stardew-valley",
+      "id": "io.gizlet.stardew-valley",
+      "name": "Stardew Valley",
+      "names": {
+        "zh-CN": "星露谷物语",
+        "zh-TW": "星露穀物語"
+      },
+      "asset": "gamedata",
+      "kind": "dir",
+      "detect": [
+        {
+          "dirs": [
+            "Stardew Valley",
+            "stardewvalley",
+            "stardewvalley_zh",
+            "stardew-valley",
+            "gamedata"
+          ],
+          "files": [
+            "Stardew Valley.exe",
+            "StardewValley.GameData.dll"
+          ],
+          "exclude": [
+            "StardewValley.deps.json"
+          ],
+          "steam_app_id": 413150
+        },
+        {
+          "dirs": [
+            "stardewvalley",
+            "stardewvalley_zh",
+            "stardew-valley",
+            "Stardew Valley"
+          ],
+          "root": "gamedata",
+          "files": [
+            "gamedata/Stardew Valley.exe",
+            "gamedata/StardewValley.GameData.dll"
+          ],
+          "exclude": [
+            "gamedata/StardewValley.deps.json"
+          ]
+        }
+      ]
+    },
+    {
+      "repo": "gizlet.io/idy/pal4in1",
+      "id": "io.gizlet.pal4in1",
+      "name": "Sword and Fairy Collection (4-in-1)",
+      "names": {
+        "zh-CN": "仙剑奇侠传四合一",
+        "zh-TW": "仙劍奇俠傳四合一"
+      },
+      "asset": "gamedata",
+      "kind": "dir",
+      "detect": [
+        {
+          "dirs": [
+            "pal4in1",
+            "pal",
+            "sdlpal",
+            "pal95",
+            "pal_cn",
+            "pal_zh"
+          ],
+          "files": [
+            "95cn/data.mkf",
+            "95cn/word.dat"
+          ]
+        },
+        {
+          "dirs": [
+            "pal4in1",
+            "pal",
+            "sdlpal",
+            "pal_cn",
+            "pal_zh"
+          ],
+          "files": [
+            "doscn/data.mkf",
+            "doscn/word.dat"
+          ]
+        },
+        {
+          "dirs": [
+            "pal4in1",
+            "pal",
+            "sdlpal",
+            "pal95",
+            "pal_tw"
+          ],
+          "files": [
+            "95tw/data.mkf",
+            "95tw/word.dat"
+          ]
+        },
+        {
+          "dirs": [
+            "pal4in1",
+            "pal",
+            "sdlpal",
+            "pal_tw"
+          ],
+          "files": [
+            "dostw/data.mkf",
+            "dostw/word.dat"
+          ]
+        }
+      ]
+    },
+    {
+      "repo": "github.com/gizlet/openrunic-tl2",
+      "id": "io.gizlet.openrunic-tl2",
+      "name": "Torchlight II",
+      "names": {
+        "zh-CN": "火炬之光 2",
+        "zh-TW": "火炬之光 2"
+      },
+      "asset": "gamedata",
+      "kind": "dir",
+      "detect": [
+        {
+          "dirs": [
+            "Torchlight II",
+            "Torchlight 2",
+            "torchlight2",
+            "torchlight-ii",
+            "TL2",
+            "openrunic-tl2",
+            "openrunic-data"
+          ],
+          "files": [
+            "PAKS/DATA.PAK",
+            "PAKS/DATA.PAK.MAN"
+          ],
+          "checks": [
+            {
+              "file": "PAKS/DATA.PAK",
+              "min_bytes": 100000000
+            },
+            {
+              "file": "PAKS/DATA.PAK.MAN",
+              "min_bytes": 1000000
+            }
+          ],
+          "steam_app_id": 200710
+        },
+        {
+          "files": [
+            ".openrunic/pack.json",
+            "PAKS/DATA.PAK",
+            "PAKS/DATA.PAK.MAN"
+          ],
+          "checks": [
+            {
+              "file": "PAKS/DATA.PAK",
+              "min_bytes": 100000000
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
