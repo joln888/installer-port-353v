@@ -3,3 +3,9 @@
 /save/
 .DS_Store
 *.tmp
+quark.json
+pan-downloads/
+# cross-build artifacts (rebuild from scripts/shims/*.rs, see README-353V.md)
+scripts/*.exe
+scripts/*.a
+scripts/*.o

@@ -68,9 +68,9 @@ export CFLAGS="-fno-sanitize=undefined"        # 关键：zig cc 默认开 UBSan
 cargo build
 ```
 
-关键适配（`scripts/` 下）：
-- `zig-cc.exe`：目标感知垫片——过滤 cc-rs 的 4 段式 triple，按内容映射为 zig 三段 target（x86_64-windows-gnu / aarch64-linux-gnu 等），可用 `ZIG_TARGET` 强制覆盖
-- `zig-ar.exe` / `llvm-ar.exe` / `llvm-ranlib.exe` / `ranlib.exe`：cmake 在 Clang 分支只认 llvm-ar 命名
+关键适配（`scripts/` 下，垫片源码在 `scripts/shims/*.rs`，用 `rustc -O` 编译为同名 .exe）：
+- `zig-cc`（`scripts/shims/zig-cc.rs`）：目标感知垫片——过滤 cc-rs 的 4 段式 triple，按内容映射为 zig 三段 target（x86_64-windows-gnu / aarch64-linux-gnu 等），可用 `ZIG_TARGET` 强制覆盖
+- `zig-ar` / `llvm-ar` / `llvm-ranlib` / `ranlib`（`scripts/shims/`）：cmake 在 Clang 分支只认 llvm-ar 命名
 - `stat_compat`：zig 的 mingw 头文件把 `stat()` 重定向到 `stat64i32` 符号（rust 自带 mingw CRT 没有）。**在 `src/stat_compat.rs` 用 Rust + std::fs::metadata 实现**（主 crate 目标文件排在链接最前，任何库之后都能解析到；严格按 zig 头文件的 48 字节 `struct stat` 布局填充）。早期用 .o 注入链接的方案因 rustc 把附加库排在 rlib 之前被否决
 
 测试：`cargo test` → 13 passed。
