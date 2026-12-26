@@ -1,13 +1,13 @@
 {
   "schema": 1,
   "slug": "port",
-  "title": "Port Games Installer",
+  "title": "Port Games Installer - Quark Drive & RG353V Edition",
   "titles": {
-    "zh-CN": "移植游戏安装器",
-    "zh-TW": "移植遊戲安裝器",
-    "ja": "移植ゲームインストーラー"
+    "zh-CN": "移植游戏安装器-夸克网盘及353V专属版",
+    "zh-TW": "移植遊戲安裝器-夸克網盤及353V專屬版",
+    "ja": "移植ゲームインストーラー-夸克網盤＆353V版"
   },
-  "subtitle": "PC / Android Port Launchers",
+  "subtitle": "PC / Android Port Launchers · Quark 网盘下载 · RG353V 大字体",
   "accent": "#8b5294",
   "entries": [
     {

@@ -1,6 +1,6 @@
-id = "io.gizlet.installer-port"
-version = "0.1.0"
-name = "Port Games Installer"
+id = "io.gizlet.installer-port-353v"
+version = "0.2.0"
+name = "Port Games Installer - Quark Drive & RG353V Edition"
 kind = "app"
 category = "app"
 subcategories = ["installer"]
@@ -12,7 +12,7 @@ permissions = [
   "assets.scan",
   "store.install",
 ]
-description = "Scans your TF2 card and USB drives via Gizlet OS's L1 index for your own Port Games games (6 titles), then batch-installs matching Store launchers."
+description = "RG353V edition: scans your TF2 card via Gizlet OS's L1 index for your own Port Games games (6 titles), batch-installs matching Store launchers, and browses/searches/downloads games from a Quark netdisk folder (default tf2) with QR login. Large-font, fully button-operable UI."
 color = "#8B5294"
 license = "MIT"
 runtime = 1
@@ -25,14 +25,14 @@ screenshots = [
 ]
 
 [names]
-zh-CN = "移植游戏安装器"
-zh-TW = "移植遊戲安裝器"
-ja = "移植ゲームインストーラー"
+zh-CN = "移植游戏安装器-夸克网盘及353V专属版"
+zh-TW = "移植遊戲安裝器-夸克網盤及353V專屬版"
+ja = "移植ゲームインストーラー-夸克網盤＆353V版"
 
 [descriptions]
-zh-CN = "通过质子 OS L1 文件索引无状态识别 TF2 卡或 U 盘中用户自备的 移植游戏 游戏文件（收录 6 款），一键单个或批量安装商店启动壳。"
-zh-TW = "透過質子 OS L1 檔案索引無狀態識別 TF2 卡或隨身碟中用戶自備的 移植遊戲 遊戲檔案（收錄 6 款），一鍵單個或批次安裝商店啟動殼。"
-ja = "Gizlet OS の L1 ファイル索引で TF2 カード・USB 内の手持ち 移植ゲーム ゲーム（全 6 作品）を照合し、対応ストアランチャーを一括インストールします。"
+zh-CN = "353V 专属版：通过质子 OS L1 索引识别 TF2 卡中自备的移植游戏文件（收录 6 款），一键单个或批量安装商店启动壳；新增夸克网盘浏览/搜索/下载（默认目录 tf2，扫码登录）；大字体、纯按键可完成全部操作。"
+zh-TW = "353V 專屬版：透過質子 OS L1 索引識別 TF2 卡中自備的移植遊戲檔案（收錄 6 款），一鍵批次安裝商店啟動殼；新增夸克網盤瀏覽/搜尋/下載（預設目錄 tf2，掃碼登入）；大字體、純按鍵可完成全部操作。"
+ja = "353V 専用版：質子 OS の L1 インデックスで TF2 カード内の手持ち移植ゲーム（全 6 作品）を照合し、ストアランチャーを一括インストール。夸克（Quark）ネットディスクの閲覧・検索・ダウンロード（既定フォルダ tf2、QR ログイン）に対応し、大きなフォントでボタンだけですべて操作できます。"
 
 [about]
 en = "store/about.en.md"
@@ -64,6 +64,11 @@ actions = { zh-CN = "批量安装所有可安装游戏", zh-TW = "批次安裝�
 button = "y"
 action = "Refresh L1 storage volume index"
 actions = { zh-CN = "刷新存储卷 L1 索引", zh-TW = "重新整理儲存卷 L1 索引", ja = "ストレージ L1 索引を更新" }
+
+[[controls]]
+button = "start"
+action = "Open the Quark netdisk screen"
+actions = { zh-CN = "打开夸克网盘界面", zh-TW = "開啟夸克網盤介面", ja = "夸克ネットディスク画面を開く" }
 
 [[controls]]
 button = "l"

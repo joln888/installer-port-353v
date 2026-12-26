@@ -1,0 +1,95 @@
+# 移植游戏安装器 - 夸克网盘及353V专属版
+
+基于 [gizlet/installer-port](http://github.com/gizlet/installer-port) 的专属版（v0.2.0，app id `io.gizlet.installer-port-353v`）。
+
+## 新增能力
+
+### 1. 夸克网盘（Start 键进入，或点击右上角「START 夸克网盘」pill）
+- **扫码登录**：自动拉起夸克二维码，手机夸克 App 扫码即可登录（Cookie 自动保存到 `quark.json`，下次免扫码）；A 重新生成二维码，B 返回
+- **目录浏览**：登录后自动定位网盘 `/tf2` 目录（可配），L2/R2 翻页，面包屑可点击跳级，B 逐级返回
+- **搜索**：X 打开内置键盘（纯按键 d-pad 移动 + A 输入 / Y 退格），搜索整个网盘
+- **下载**：A 对文件直接下载（64KB 分块流式 + 进度条 + 可取消），完成后回主界面按 Y 刷新索引即可安装
+- **下载目录**：默认 `pan-downloads/`（exe 旁），可配
+
+配置文件 `quark.json`（exe 旁，或 `INSTALLER_PAN_CONFIG` 环境变量指定路径）：
+```json
+{ "cookies": {}, "root_dir": "tf2", "download_dir": "pan-downloads" }
+```
+
+### 2. 大字体（353V 3.5 寸屏优化）
+- 设备端走 rayui 原生 `zoom`（640×480 默认 1.35 整体放大），可用 `INSTALLER_ZOOM` 微调（0.5–3.0）
+- 文本级另可用 `INSTALLER_FONT_SCALE`（0.8–2.5）独立缩放
+
+### 3. 触屏 / 鼠标支持（无键盘也能全功能）
+- 所有按钮、列表行、标签页、面包屑、键盘键位均可点按（按下沿检测 + 逻辑坐标换算）
+- 同时保持完整的纯按键操作
+
+## 按键表
+
+| 键 | 主界面 | 网盘界面 | 键盘 |
+|---|---|---|---|
+| A | 安装 / 启动 | 打开目录 / 下载 | 输入 |
+| X | 批量安装 | 搜索（开键盘） | 提交搜索 |
+| Y | 刷新 L1 索引 | 退格 | 退格 |
+| B | 退出 | 返回上级 / 关二维码 | 关闭 |
+| L1/R1 | 筛选页 | — | — |
+| L2/R2 | — | 翻页 | — |
+| Select | 切换语言 | 切换语言 | — |
+| Start | **进入夸克网盘** | 回主界面 | — |
+
+## 本地运行（Windows 桌面，已验证）
+
+```bash
+# demo 模式（假网盘 + 假索引，无需登录）
+INSTALLER_DEMO=1 INSTALLER_WINDOW=640x480 target/debug/gizlet-installer.exe
+```
+
+截图自检（自动退出）：
+```bash
+INSTALLER_DEMO=1 INSTALLER_WINDOW=640x480 INSTALLER_CAPTURE=main.png                 # 主界面
+INSTALLER_DEMO=1 INSTALLER_WINDOW=640x480 INSTALLER_SCREEN=pan   INSTALLER_CAPTURE=pan.png     # 网盘
+INSTALLER_DEMO=1 INSTALLER_WINDOW=640x480 INSTALLER_SCREEN=pan_qr INSTALLER_CAPTURE=qr.png     # 扫码
+INSTALLER_DEMO=1 INSTALLER_WINDOW=640x480 INSTALLER_SCREEN=pan_kb INSTALLER_CAPTURE=kb.png     # 键盘
+```
+
+真实网盘：不带 `INSTALLER_DEMO` 直接运行，首次进入网盘界面扫码登录。
+
+## 构建环境（Windows 无 MSVC/gcc 全离线交叉方案）
+
+依赖：zig 0.17（`E:/gitee/MyWorkBuddy/_zhiban_build/zig/zig-x86_64-windows-0.17.1`）+ pip 的 cmake/ninja/libclang + rustup windows-gnu 工具链。
+
+```bash
+export BINDGEN_EXTRA_CLANG_ARGS="-I<zig>/lib/include -I<zig>/lib/libc/include/any-windows-any -I<zig>/lib/libc/include/generic-mingw"
+export PATH="$PWD/scripts:/c/Users/joln/AppData/Roaming/Python/Python313/Scripts:$PATH"
+export CMAKE_GENERATOR=Ninja
+export CC=scripts/zig-cc.exe CXX=scripts/zig-cc.exe AR=scripts/zig-ar.exe
+export LIBCLANG_PATH="C:/Users/joln/AppData/Roaming/Python/Python313/site-packages/clang/native"
+export CFLAGS="-fno-sanitize=undefined"        # 关键：zig cc 默认开 UBSan，ring 链接会炸
+cargo build
+```
+
+关键适配（`scripts/` 下）：
+- `zig-cc.exe`：目标感知垫片——过滤 cc-rs 的 4 段式 triple，按内容映射为 zig 三段 target（x86_64-windows-gnu / aarch64-linux-gnu 等），可用 `ZIG_TARGET` 强制覆盖
+- `zig-ar.exe` / `llvm-ar.exe` / `llvm-ranlib.exe` / `ranlib.exe`：cmake 在 Clang 分支只认 llvm-ar 命名
+- `stat_compat`：zig 的 mingw 头文件把 `stat()` 重定向到 `stat64i32` 符号（rust 自带 mingw CRT 没有）。**在 `src/stat_compat.rs` 用 Rust + std::fs::metadata 实现**（主 crate 目标文件排在链接最前，任何库之后都能解析到；严格按 zig 头文件的 48 字节 `struct stat` 布局填充）。早期用 .o 注入链接的方案因 rustc 把附加库排在 rlib 之前被否决
+
+测试：`cargo test` → 13 passed。
+
+## 打包 .gzl（Gizlet OS 设备端）
+
+```bash
+GIZLET_RAYLIB_LIB=/path/to/runtime1-libdir scripts/package.sh
+```
+
+**前置条件（本机当前缺失）**：
+1. Gizlet OS runtime 1 的 `libraylib.so`（来自设备固件，环境变量 `GIZLET_RAYLIB_LIB` 指向其目录）
+2. 在 Linux/WSL 环境跑 `scripts/package.sh`（aarch64-linux-gnu 交叉 + `scripts/pack.py` 产出确定性 .gzl）
+
+说明：本机曾尝试不带 gizlet-os 的独立 aarch64 Linux 构建，因 raylib 桌面 Linux 版需要 X11 开发头文件（本地无）而中止；设备端正规路径就是链接 runtime 自带的 libraylib.so，见上。
+
+## 已知限制
+
+- 夸克网盘 API 链路（扫码登录 / file sort / search / download）按公开端点实现并经 demo provider 联测 UI 全流程；**真实登录与下载尚未实测**（需要真实账号扫码），首次真实使用如遇字段变更按 `src/pan.rs` 日志排查
+- 网盘根目录默认 `tf2`；找不到该目录时停在根目录并提示
+- 中文界面字体来自 SEED 预置字形集，网盘文件名含生僻字符时可能显示为方块（SEED 已覆盖常用汉字与符号；UI 图标全部用纯图形绘制规避 emoji 缺字）
+- `INSTALLER_SCREEN` 截图注入仅用于自检，不触发 worker 请求

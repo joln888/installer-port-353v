@@ -5,6 +5,7 @@ use crate::rules::{Catalog, RELATIVE_RULES_PATH};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::io::{self, BufRead, BufReader, Lines, Write};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -310,12 +311,31 @@ enum WireMessage {
 /// Low-level JSON-RPC client speaking Gizlet OS's line-delimited Unix socket protocol.
 pub struct UnixHost {
     pub hello: HelloInfo,
+    #[cfg(unix)]
     writer: UnixStream,
     next: u64,
     incoming: Receiver<WireMessage>,
     pending_events: Vec<(String, Value)>,
 }
 
+// Windows desktop builds have no Gizlet host proxy (UDS); they run in --demo
+// or offline mode only.
+#[cfg(windows)]
+impl UnixHost {
+    pub fn from_env() -> Option<io::Result<Self>> {
+        None
+    }
+
+    pub fn call(&mut self, _method: &str, _params: Value, _timeout: Duration) -> Result<Value, HostError> {
+        Err(HostError::gone())
+    }
+
+    pub fn take_events(&mut self) -> Vec<(String, Value)> {
+        std::mem::take(&mut self.pending_events)
+    }
+}
+
+#[cfg(unix)]
 impl UnixHost {
     pub fn from_env() -> Option<io::Result<Self>> {
         let path = std::env::var_os(ENV).filter(|p| !p.is_empty())?;
@@ -377,6 +397,7 @@ impl UnixHost {
     }
 }
 
+#[cfg(unix)]
 fn read_loop(lines: Lines<BufReader<UnixStream>>, tx: Sender<WireMessage>) {
     for line in lines {
         let Ok(text) = line else { break };
@@ -1021,6 +1042,7 @@ impl HostWorker {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn unix_host_roundtrips_json_rpc_over_socket_pair() {
         let (client_sock, mut server_sock) = UnixStream::pair().unwrap();

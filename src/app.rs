@@ -5,11 +5,20 @@ use crate::host::{
     ScanSnapshot, StartupState, VolumeStatus,
 };
 use crate::input::{Button, Controls};
+use crate::pan::{PanCmd, PanReply, PanWorker};
 use crate::rules::{Catalog, GameEntry};
 use crate::text::Lang;
+use crate::ui::{Rect, TapAction};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub const TABS: usize = 4;
+
+/// Which top-level screen the user is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Screen {
+    Main,
+    Pan,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FilterTab {
@@ -144,6 +153,20 @@ pub struct Banner {
     pub text: String,
 }
 
+/// One in-flight Quark netdisk download shown in the pan screen.
+#[derive(Clone, Debug)]
+pub struct PanDl {
+    pub fid: String,
+    pub name: String,
+    pub done: u64,
+    pub total: u64,
+    pub finished: bool,
+    pub ok: bool,
+}
+
+/// On-screen keyboard state for pan search (row/col cursor, closed = None).
+pub type KbCursor = Option<(usize, usize)>;
+
 pub struct App {
     pub catalog: Catalog,
     pub rules_error: Option<String>,
@@ -168,6 +191,30 @@ pub struct App {
     pub scroll: [f32; TABS],
     pub target_scroll: [f32; TABS],
 
+    pub screen: Screen,
+    pub font_scale: f32,
+    pub pan: PanWorker,
+    pub pan_logged_in: bool,
+    pub pan_cfg_root: String,
+    pub pan_cfg_dir: String,
+    pub pan_path: Vec<crate::pan::PathSeg>,
+    pub pan_items: Vec<crate::pan::PanEntry>,
+    pub pan_selected: usize,
+    pub pan_scroll: f32,
+    pub pan_target_scroll: f32,
+    pub pan_busy: Option<String>,
+    pub pan_qr: Option<String>,
+    pub pan_login_state: String,
+    pub pan_searching: bool,
+    pub pan_in_search: bool,
+    pub pan_query: String,
+    pub pan_kb: KbCursor,
+    pub pan_downloads: Vec<PanDl>,
+    pub tap_zones: Vec<(Rect, TapAction)>,
+    touch_pts: Vec<(f32, f32)>,
+    pan_last_login_poll: f64,
+    pan_last_event: f64,
+
     pub busy: Option<BusyKind>,
     pub toast: Option<Toast>,
     pub now: f64,
@@ -180,7 +227,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(catalog: Catalog, rules_error: Option<String>, startup: StartupState, now: f64) -> Self {
+    pub fn new(catalog: Catalog, rules_error: Option<String>, startup: StartupState, now: f64, pan: PanWorker, font_scale: f32) -> Self {
         let lang = if let Ok(env_lang) = std::env::var("GIZLET_LANG") {
             Lang::from_code(&env_lang)
         } else if let Some(ref prof_lang) = startup.hello.language {
@@ -221,6 +268,29 @@ impl App {
             selected: [0; TABS],
             scroll: [0.0; TABS],
             target_scroll: [0.0; TABS],
+            screen: Screen::Main,
+            font_scale,
+            pan,
+            pan_logged_in: false,
+            pan_cfg_root: String::new(),
+            pan_cfg_dir: String::new(),
+            pan_path: Vec::new(),
+            pan_items: Vec::new(),
+            pan_selected: 0,
+            pan_scroll: 0.0,
+            pan_target_scroll: 0.0,
+            pan_busy: None,
+            pan_qr: None,
+            pan_login_state: String::new(),
+            pan_searching: false,
+            pan_in_search: false,
+            pan_query: String::new(),
+            pan_kb: None,
+            pan_downloads: Vec::new(),
+            tap_zones: Vec::new(),
+            touch_pts: Vec::new(),
+            pan_last_login_poll: now,
+            pan_last_event: now,
             busy,
             toast: None,
             now,
@@ -237,6 +307,332 @@ impl App {
             app.recompute_rows();
         }
         app
+    }
+
+    /// Queue raw screen-space touch points (converted to logical units by main.rs).
+    pub fn queue_touch(&mut self, pts: Vec<(f32, f32)>) {
+        if !pts.is_empty() {
+            self.touch_pts.extend(pts);
+        }
+    }
+
+    /// Consume queued touch points against zones registered by the previous draw.
+    fn handle_taps(&mut self) {
+        let pts = std::mem::take(&mut self.touch_pts);
+        if pts.is_empty() || self.tap_zones.is_empty() {
+            return;
+        }
+        let zones = self.tap_zones.clone();
+        for (px, py) in pts {
+            for (r, action) in &zones {
+                if px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h {
+                    self.run_tap(*action);
+                    break;
+                }
+            }
+        }
+    }
+
+    fn run_tap(&mut self, action: TapAction) {
+        match action {
+            TapAction::OpenPan => self.open_pan(),
+            TapAction::ClosePan => {
+                if self.pan_kb.is_some() {
+                    self.pan_kb = None;
+                } else {
+                    self.screen = Screen::Main;
+                }
+            }
+            TapAction::Tab(i) => self.set_tab(i.min(TABS - 1)),
+            TapAction::RefreshIndex => self.trigger_refresh_index(),
+            TapAction::BatchInstall => self.trigger_batch_install(),
+            TapAction::Row(i) => {
+                let t = self.tab.index();
+                if self.selected[t] == i {
+                    self.trigger_primary_action();
+                } else {
+                    self.selected[t] = i;
+                }
+            }
+            TapAction::PanRow(i) => {
+                if self.pan_selected == i {
+                    self.pan_primary();
+                } else {
+                    self.pan_selected = i;
+                }
+            }
+            TapAction::PanUpDir => self.pan_go_up(),
+            TapAction::PanRefresh => self.pan_refresh(),
+            TapAction::PanSearch => {
+                self.pan_kb = Some((0, 0));
+            }
+            TapAction::PanLoginStart => self.pan_login_begin(false),
+            TapAction::PanLoginRegen => self.pan_login_begin(true),
+            TapAction::PanKbKey(i) => self.pan_kb_press(i),
+        }
+    }
+
+    pub fn open_pan(&mut self) {
+        if self.screen == Screen::Pan {
+            return;
+        }
+        self.screen = Screen::Pan;
+        self.pan_selected = 0;
+        self.pan_scroll = 0.0;
+        self.pan_target_scroll = 0.0;
+        if self.pan_logged_in && self.pan_items.is_empty() && self.pan_busy.is_none() {
+            self.pan_busy = Some(self.lang.pick("正在连接夸克网盘…", "Connecting to Quark Drive…").to_string());
+            self.pan.send(PanCmd::ListDir { path: Vec::new() });
+        }
+        if !self.pan_logged_in {
+            self.pan_login_begin(false);
+        }
+    }
+
+    fn pan_login_begin(&mut self, regen: bool) {
+        if self.pan_busy.is_some() {
+            return;
+        }
+        self.pan_busy = Some(self.lang.pick("正在生成登录二维码…", "Generating login QR…").to_string());
+        self.pan.send(if regen { PanCmd::LoginRegen } else { PanCmd::LoginStart });
+    }
+
+    fn pan_refresh(&mut self) {
+        if self.pan_busy.is_some() {
+            return;
+        }
+        if self.pan_in_search {
+            self.pan_busy = Some(self.lang.pick("正在搜索…", "Searching…").to_string());
+            self.pan.send(PanCmd::Search { q: self.pan_query.clone() });
+        } else {
+            self.pan_busy = Some(self.lang.pick("正在刷新目录…", "Refreshing…").to_string());
+            self.pan.send(PanCmd::ListDir { path: self.pan_path.clone() });
+        }
+    }
+
+    fn pan_go_up(&mut self) {
+        if self.pan_busy.is_some() {
+            return;
+        }
+        if self.pan_in_search {
+            self.pan_in_search = false;
+            self.pan_refresh();
+            return;
+        }
+        if self.pan_path.len() > 1 {
+            self.pan_path.pop();
+            self.pan_busy = Some(self.lang.pick("正在打开上级目录…", "Opening parent…").to_string());
+            self.pan.send(PanCmd::ListDir { path: self.pan_path.clone() });
+        }
+    }
+
+    fn pan_primary(&mut self) {
+        if self.pan_busy.is_some() {
+            return;
+        }
+        let Some(entry) = self.pan_items.get(self.pan_selected).cloned() else {
+            return;
+        };
+        if entry.is_dir {
+            self.pan_busy = Some(format!("{}「{}」…", self.lang.pick("正在打开", "Opening"), entry.name));
+            let mut path = self.pan_path.clone();
+            path.push(crate::pan::PathSeg { fid: entry.fid, name: entry.name });
+            self.pan.send(PanCmd::ListDir { path });
+            return;
+        }
+        if !self.pan_logged_in {
+            self.toast(self.lang.pick("尚未登录夸克网盘", "Not logged in to Quark Drive").into(), ToastKind::Warn);
+            return;
+        }
+        let existing = self.pan_downloads.iter().any(|d| d.fid == entry.fid && !d.finished);
+        if existing {
+            self.toast(self.lang.pick("该文件已在下载队列中", "Already in the download queue").into(), ToastKind::Info);
+            return;
+        }
+        let name = entry.name.clone();
+        self.pan_downloads.push(PanDl { fid: entry.fid.clone(), name: name.clone(), done: 0, total: entry.size, finished: false, ok: false });
+        self.pan.send(PanCmd::Download { fid: entry.fid, name, size: entry.size });
+        self.toast(
+            format!("{}：{} → {}", self.lang.pick("开始下载", "Downloading"), entry.name, self.pan_cfg_dir),
+            ToastKind::Info,
+        );
+    }
+
+    fn pan_kb_press(&mut self, i: usize) {
+        match i {
+            crate::ui::KB_BACKSPACE => {
+                self.pan_query.pop();
+            }
+            crate::ui::KB_CLEAR => {
+                self.pan_query.clear();
+            }
+            crate::ui::KB_SEARCH => {
+                let q = self.pan_query.trim().to_string();
+                self.pan_kb = None;
+                if !q.is_empty() {
+                    self.pan_busy = Some(self.lang.pick("正在搜索…", "Searching…").to_string());
+                    self.pan.send(PanCmd::Search { q });
+                }
+            }
+            crate::ui::KB_CANCEL => {
+                self.pan_kb = None;
+            }
+            _ => {
+                if let Some(ch) = crate::ui::kb_char(i) {
+                    self.pan_query.push(ch);
+                }
+            }
+        }
+    }
+
+    fn update_keyboard(&mut self, c: &Controls) {
+        let (mut row, mut col) = self.pan_kb.unwrap_or((0, 0));
+        let rows = crate::ui::KB_ROWS.len() + 1; // + function key row
+        let cols = |r: usize| if r < crate::ui::KB_ROWS.len() { crate::ui::KB_ROWS[r].len() } else { 4 };
+        if c.nav(Button::Down) {
+            row = (row + 1) % rows;
+            col = col.min(cols(row) - 1);
+        }
+        if c.nav(Button::Up) {
+            row = (row + rows - 1) % rows;
+            col = col.min(cols(row) - 1);
+        }
+        if c.nav(Button::Right) {
+            col = (col + 1) % cols(row);
+        }
+        if c.nav(Button::Left) {
+            col = (col + cols(row) - 1) % cols(row);
+        }
+        if c.pressed(Button::Y) {
+            self.pan_query.pop();
+        }
+        if c.pressed(Button::X) {
+            let q = self.pan_query.trim().to_string();
+            self.pan_kb = None;
+            if !q.is_empty() {
+                self.pan_busy = Some(self.lang.pick("正在搜索…", "Searching…").to_string());
+                self.pan.send(PanCmd::Search { q });
+            }
+        }
+        if c.pressed(Button::B) {
+            self.pan_kb = None;
+            return;
+        }
+        if c.pressed(Button::A) {
+            let idx = if row < crate::ui::KB_ROWS.len() {
+                // Index into the flat char grid used by ui::kb_char.
+                let mut flat = 0;
+                for r in 0..row {
+                    flat += crate::ui::KB_ROWS[r].len();
+                }
+                flat + col
+            } else {
+                match col {
+                    0 => usize::MAX,     // backspace
+                    1 => usize::MAX - 1, // clear
+                    2 => usize::MAX - 2, // search
+                    _ => usize::MAX - 3, // cancel
+                }
+            };
+            self.pan_kb_press(idx);
+        }
+        self.pan_kb = Some((row, col));
+    }
+
+    fn drain_pan(&mut self, now: f64) {
+        for reply in self.pan.poll() {
+            self.handle_pan_reply(reply);
+        }
+        // Poll QR login status while a QR is on screen.
+        if self.pan_qr.is_some() && now - self.pan_last_login_poll >= 1.5 {
+            self.pan_last_login_poll = now;
+            self.pan.send(PanCmd::LoginPoll);
+        }
+    }
+
+    fn handle_pan_reply(&mut self, reply: PanReply) {
+        match reply {
+            PanReply::Config { logged_in, root_dir, download_dir, error } => {
+                self.pan_logged_in = logged_in;
+                self.pan_cfg_root = root_dir;
+                self.pan_cfg_dir = download_dir;
+                if let Some(e) = error {
+                    self.toast(e, ToastKind::Error);
+                }
+            }
+            PanReply::Qr { content } => {
+                self.pan_busy = None;
+                self.pan_qr = Some(content);
+                self.pan_login_state = self.lang.pick("等待扫码…", "Waiting for scan…").into();
+            }
+            PanReply::LoginStatus { msg, .. } => {
+                self.pan_login_state = msg;
+            }
+            PanReply::LoginDone { ok, msg } => {
+                self.pan_qr = None;
+                self.pan_busy = None;
+                self.toast(msg.clone(), if ok { ToastKind::Success } else { ToastKind::Error });
+                if ok {
+                    self.pan_logged_in = true;
+                    self.pan_refresh();
+                }
+            }
+            PanReply::Entries { path, items, total: _, error } => {
+                self.pan_busy = None;
+                match error {
+                    Some(e) => {
+                        self.toast(e, ToastKind::Error);
+                    }
+                    None => {
+                        if !path.is_empty() {
+                            self.pan_path = path;
+                        }
+                        self.pan_in_search = false;
+                        self.pan_items = items;
+                        self.pan_selected = 0;
+                        self.pan_scroll = 0.0;
+                        self.pan_target_scroll = 0.0;
+                    }
+                }
+            }
+            PanReply::SearchDone { q, items, total: _, error } => {
+                self.pan_busy = None;
+                match error {
+                    Some(e) => self.toast(e, ToastKind::Error),
+                    None => {
+                        self.pan_query = q;
+                        self.pan_items = items;
+                        self.pan_in_search = true;
+                        self.pan_selected = 0;
+                        self.pan_scroll = 0.0;
+                        self.pan_target_scroll = 0.0;
+                    }
+                }
+            }
+            PanReply::Progress { fid, done, total } => {
+                if let Some(d) = self.pan_downloads.iter_mut().find(|d| d.fid == fid) {
+                    d.done = done;
+                    d.total = total;
+                }
+            }
+            PanReply::DownloadDone { fid, name: _, dest, ok, msg } => {
+                if let Some(d) = self.pan_downloads.iter_mut().find(|d| d.fid == fid) {
+                    d.finished = true;
+                    d.ok = ok;
+                }
+                self.toast(
+                    if ok {
+                        format!("{} ✓ {} — {}", self.lang.pick("已下载", "Downloaded"), dest, self.lang.pick("回主界面按 Y 刷新索引", "back on Main press Y to rescan"))
+                    } else {
+                        format!("{}：{}", self.lang.pick("下载失败", "Download failed"), msg)
+                    },
+                    if ok { ToastKind::Success } else { ToastKind::Error },
+                );
+            }
+            PanReply::Info { msg } => {
+                self.toast(msg, ToastKind::Info);
+            }
+        }
     }
 
     pub fn toast(&mut self, text: String, kind: ToastKind) {
@@ -397,6 +793,16 @@ impl App {
             self.handle_reply(reply);
         }
 
+        self.drain_pan(now);
+        self.handle_taps();
+
+        match self.screen {
+            Screen::Main => self.update_main(c, now, dt),
+            Screen::Pan => self.update_pan(c, now, dt),
+        }
+    }
+
+    fn update_main(&mut self, c: &Controls, now: f64, dt: f32) {
         // Periodically drain host events & poll live download progress.
         if now - self.last_event_drain >= 0.4 {
             self.last_event_drain = now;
@@ -423,6 +829,10 @@ impl App {
         }
         if c.pressed(Button::Select) {
             self.lang = self.lang.toggle();
+        }
+        if c.pressed(Button::Start) {
+            self.open_pan();
+            return;
         }
         if c.pressed(Button::L1) {
             let next = (self.tab.index() + TABS - 1) % TABS;
@@ -459,6 +869,72 @@ impl App {
         if c.pressed(Button::A) {
             self.trigger_primary_action();
         }
+    }
+
+    fn update_pan(&mut self, c: &Controls, now: f64, dt: f32) {
+        // Smooth scroll interpolation for the pan list.
+        let diff = self.pan_target_scroll - self.pan_scroll;
+        if diff.abs() < 0.5 {
+            self.pan_scroll = self.pan_target_scroll;
+        } else {
+            self.pan_scroll += diff * (dt * 14.0).clamp(0.0, 1.0);
+        }
+
+        // On-screen keyboard overlay takes over navigation while open.
+        if self.pan_kb.is_some() {
+            self.update_keyboard(c);
+            return;
+        }
+
+        let count = self.pan_items.len();
+        if count > 0 {
+            if c.nav(Button::Down) {
+                self.pan_selected = (self.pan_selected + 1).min(count - 1);
+            }
+            if c.nav(Button::Up) {
+                self.pan_selected = self.pan_selected.saturating_sub(1);
+            }
+            if c.pressed(Button::R2) {
+                self.pan_selected = (self.pan_selected + 5).min(count - 1);
+            }
+            if c.pressed(Button::L2) {
+                self.pan_selected = self.pan_selected.saturating_sub(5);
+            }
+        }
+
+        if c.pressed(Button::B) {
+            if self.pan_qr.is_some() {
+                self.pan_qr = None;
+                self.pan_busy = None;
+            } else if self.pan_in_search || self.pan_path.len() > 1 {
+                self.pan_go_up();
+            } else {
+                self.screen = Screen::Main;
+            }
+            return;
+        }
+        if c.pressed(Button::Y) {
+            self.pan_refresh();
+        }
+        if c.pressed(Button::X) {
+            self.pan_kb = Some((0, 0));
+        }
+        if c.pressed(Button::Start) {
+            self.screen = Screen::Main;
+            return;
+        }
+        if c.pressed(Button::Select) {
+            self.lang = self.lang.toggle();
+        }
+        if c.pressed(Button::A) {
+            if self.pan_qr.is_some() {
+                self.pan_qr = None;
+                self.pan_busy = None;
+            } else {
+                self.pan_primary();
+            }
+        }
+        let _ = now;
     }
 
     fn handle_reply(&mut self, reply: HostReply) {

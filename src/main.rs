@@ -12,11 +12,17 @@
 //! - `INSTALLER_TAB=0|1|2|3`       initial filter tab in capture mode
 //! - `INSTALLER_WINDOW=WxH`        explicit desktop window size in points
 //! - `GIZLET_LANG=zh-CN|en`        initial UI language override
+//! - `INSTALLER_ZOOM=1.35`         whole-UI zoom (default 1.35 on Gizlet OS handhelds
+//!                                 such as the RG353V's 640×480 screen so fonts stay readable)
+//! - `INSTALLER_FONT_SCALE=1.0`    extra text-size multiplier on top of zoom
+//! - `INSTALLER_PAN_CONFIG=PATH`   Quark netdisk config file (default quark.json beside the binary)
 
 mod app;
 mod host;
 mod input;
+mod pan;
 mod rules;
+mod stat_compat;
 mod text;
 mod ui;
 
@@ -40,6 +46,10 @@ fn env_size(name: &str) -> Option<(i32, i32)> {
 
 fn env_flag(name: &str) -> bool {
     std::env::var(name).is_ok_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"))
+}
+
+fn env_f32(name: &str, lo: f32, hi: f32, fallback: f32) -> f32 {
+    std::env::var(name).ok().and_then(|v| v.trim().parse::<f32>().ok()).filter(|f| *f >= lo && *f <= hi).unwrap_or(fallback)
 }
 
 fn main() {
@@ -72,10 +82,16 @@ fn main() {
     let capture = std::env::var("INSTALLER_CAPTURE").ok().filter(|s| !s.is_empty());
     let asked = env_size("INSTALLER_WINDOW");
     let startup = host::HostWorker::start(force_demo, capture.is_some(), &catalog);
+    let pan_worker = pan::PanWorker::start(force_demo);
     let swap_ab = startup.hello.swap_ab;
     let dynamic_seed = catalog.seed_text();
     let window_title = CString::new(catalog.title.as_str())
         .unwrap_or_else(|_| CString::new("Gizlet Installer").expect("static ASCII"));
+    // Font readability: on handhelds (640×480) zoom the whole UI up; both knobs
+    // are user-tunable. Zoom scales every logical unit (rayui-native), the extra
+    // font scale only enlarges text.
+    let zoom = env_f32("INSTALLER_ZOOM", 0.5, 3.0, if KMS { 1.35 } else { 1.0 });
+    let font_scale = env_f32("INSTALLER_FONT_SCALE", 0.8, 2.5, 1.0);
 
     let mut batch = unsafe {
         ffi::SetTraceLogLevel(if KMS { ffi::TraceLogLevel::LOG_INFO } else { ffi::TraceLogLevel::LOG_ERROR } as i32);
@@ -133,19 +149,56 @@ fn main() {
     };
 
     let now = unsafe { ffi::GetTime() };
-    let mut app = app::App::new(catalog, rules_error, startup, now);
+    let mut app = app::App::new(catalog, rules_error, startup, now, pan_worker, font_scale);
     if capture.is_some() {
         let tab = std::env::var("INSTALLER_TAB").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
         app.set_tab(tab);
         app.tab_since = -10.0;
         app.hide_demo_badge = true;
+        // INSTALLER_SCREEN=pan|pan_qr|pan_search|pan_kb preloads a pan
+        // view for the capture shot (worker replies are not drained in
+        // capture mode, so state is injected directly).
+        match std::env::var("INSTALLER_SCREEN").unwrap_or_default().as_str() {
+            "pan" | "pan_qr" | "pan_search" | "pan_kb" => {
+                app.screen = app::Screen::Pan;
+                match std::env::var("INSTALLER_SCREEN").unwrap_or_default().as_str() {
+                    "pan_qr" => {
+                        app.pan_login_state = "scanned".into();
+                        app.pan_qr = Some("https://su.quark.cn/4_eMHBJ?token=demo".into());
+                    }
+                    _ => {
+                        app.pan_logged_in = true;
+                        app.pan_cfg_root = "tf2".into();
+                        app.pan_cfg_dir = "pan-downloads".into();
+                        app.pan_path = vec![crate::pan::PathSeg { fid: "root".into(), name: "tf2".into() }];
+                        app.pan_items = vec![
+                            crate::pan::PanEntry { fid: "d1".into(), name: "恶魔城-月下夜想曲".into(), is_dir: true, size: 0, updated: 0 },
+                            crate::pan::PanEntry { fid: "d2".into(), name: "寂静岭全集".into(), is_dir: true, size: 0, updated: 0 },
+                            crate::pan::PanEntry { fid: "f1".into(), name: "雷神之锤3-竞技场.pack".into(), is_dir: false, size: 734_003_200, updated: 0 },
+                            crate::pan::PanEntry { fid: "f2".into(), name: "恶魔城月下.pck".into(), is_dir: false, size: 412_876_800, updated: 0 },
+                        ];
+                        if std::env::var("INSTALLER_SCREEN").unwrap_or_default() == "pan_search" {
+                            app.pan_in_search = true;
+                        }
+                        if std::env::var("INSTALLER_SCREEN").unwrap_or_default() == "pan_kb" {
+                            app.pan_in_search = true;
+                            app.pan_kb = Some((0, 0));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     let theme = if app.light_theme { Theme::light() } else { Theme::dark() };
     let mut painter = Painter::new(Fonts::new([text::SEED, dynamic_seed.as_str()]), theme);
+    painter.zoom = zoom;
+    painter.resize();
     let mut controls = input::Controls::new(swap_ab);
     let mut last = now;
     let mut frames = 0u32;
+    let mut mouse_prev = false;
 
     loop {
         let now = unsafe { ffi::GetTime() };
@@ -155,6 +208,26 @@ fn main() {
 
         controls.poll(dt, now);
         if capture.is_none() {
+            // Touchscreen / mouse taps: only on the press edge (desktop reports
+            // touch point 0 even while the mouse is merely hovering).
+            let down = unsafe { ffi::IsMouseButtonDown(ffi::MouseButton::MOUSE_BUTTON_LEFT as i32) };
+            let pressed = down && !mouse_prev;
+            mouse_prev = down;
+            if pressed {
+                let mut taps = Vec::new();
+                unsafe {
+                    let n = ffi::GetTouchPointCount().clamp(0, 4);
+                    for i in 0..n {
+                        let tp = ffi::GetTouchPosition(i);
+                        if tp.x > 0.0 || tp.y > 0.0 {
+                            let dpi = painter.dpi.max(0.01);
+                            let (lx, ly) = painter.to_logical(tp.x / dpi, tp.y / dpi);
+                            taps.push((lx, ly));
+                        }
+                    }
+                }
+                app.queue_touch(taps);
+            }
             app.update(&controls, now, dt);
         } else {
             app.now = now;
