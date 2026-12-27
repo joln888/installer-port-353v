@@ -7,7 +7,18 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 /// Relative POSIX path inside the package passed to `assets.scan`.
+///
+/// The host broker resolves `rules_path` against the *installed package root*
+/// (`<tf1>/apps/<id>/`), not the union view the app process sees. On exFAT TF1
+/// the launcher packs everything except a small whitelist into `payload.sqfs`,
+/// so `rules/` is invisible to the broker there. `about/` is one of the few
+/// directories the launcher copies verbatim to the package root, so the rules
+/// are mirrored into it at package time. Non-exFAT layouts keep `rules/` at the
+/// root, so the broker tries `about/` first and falls back to `rules/`.
 pub const RELATIVE_RULES_PATH: &str = "rules/asset-rules.json";
+pub const HOST_RULES_PATHS: [&str; 2] = ["about/rules/asset-rules.json", RELATIVE_RULES_PATH];
+pub const HOST_MANUAL_RULES_PATHS: [&str; 2] =
+    ["about/rules/asset-rules-manual.json", "rules/asset-rules-manual.json"];
 
 const DEFAULT_ACCENT: Color = Color { r: 59, g: 130, b: 246, a: 255 };
 

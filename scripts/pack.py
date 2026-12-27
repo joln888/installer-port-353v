@@ -45,6 +45,15 @@ if not manual_src.is_file():
     sys.exit(f"pack.py: missing {manual_src}")
 shutil.copyfile(manual_src, app / "rules" / "asset-rules-manual.json")
 
+# Mirror both rules files under `about/rules/`. The host broker resolves
+# `assets.scan`'s `rules_path` against the installed package root, but on exFAT
+# TF1 the launcher packs `rules/` into `payload.sqfs` where the broker cannot
+# see it; `about/` is one of the few directories copied verbatim to the root.
+about_rules = app / "about" / "rules"
+about_rules.mkdir(parents=True, exist_ok=True)
+shutil.copyfile(rules_src, about_rules / "asset-rules.json")
+shutil.copyfile(manual_src, about_rules / "asset-rules-manual.json")
+
 # Build manifest.json; Schema 3 is required whenever `platform` (or other Schema 3 fields) is set.
 needs_schema3 = (
     spec.get("kind") == "runtime"

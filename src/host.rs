@@ -1,7 +1,7 @@
 //! Gizlet OS `GIZLET_HOST_SOCK` line-delimited JSON-RPC client, background worker,
 //! and built-in `--demo` / `INSTALLER_DEMO=1` mock provider.
 
-use crate::rules::{Catalog, RELATIVE_RULES_PATH};
+use crate::rules::{Catalog, HOST_MANUAL_RULES_PATHS, HOST_RULES_PATHS};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::io::{self, BufRead, BufReader, Lines, Write};
@@ -330,6 +330,15 @@ impl UnixHost {
         Err(HostError::gone())
     }
 
+    pub fn scan_with_rules(
+        &mut self,
+        _candidates: &[&str],
+        _mode: &str,
+        _timeout: Duration,
+    ) -> Result<Value, HostError> {
+        Err(HostError::gone())
+    }
+
     pub fn take_events(&mut self) -> Vec<(String, Value)> {
         std::mem::take(&mut self.pending_events)
     }
@@ -394,6 +403,32 @@ impl UnixHost {
             }
         }
         out
+    }
+
+    /// `assets.scan` with package-layout fallback. The broker reads `rules_path`
+    /// from the installed package root; on exFAT TF1 the rules live under
+    /// `about/` (copied verbatim by the launcher) while other layouts keep them
+    /// under `rules/`. Try each candidate in order and only surface the last
+    /// error if every layout reports the file missing.
+    pub fn scan_with_rules(
+        &mut self,
+        candidates: &[&str],
+        mode: &str,
+        timeout: Duration,
+    ) -> Result<Value, HostError> {
+        let mut last: Option<HostError> = None;
+        for path in candidates {
+            match self.call("assets.scan", json!({ "rules_path": path, "mode": mode }), timeout) {
+                Ok(v) => return Ok(v),
+                Err(e) if e.code == "not_found" => last = Some(e),
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last.unwrap_or_else(|| HostError {
+            code: "not_found".into(),
+            message: "no rules path candidates".into(),
+            permission: None,
+        }))
     }
 }
 
@@ -837,11 +872,7 @@ impl Backend {
                         Err(e) => record_error(&mut snap, e),
                     }
 
-                    match h.call(
-                        "assets.scan",
-                        json!({ "rules_path": RELATIVE_RULES_PATH, "mode": "fast" }),
-                        Duration::from_secs(30),
-                    ) {
+                    match h.scan_with_rules(&HOST_RULES_PATHS, "fast", Duration::from_secs(30)) {
                         Ok(v) => snap.scan = ScanSnapshot::from_json(&v),
                         Err(e) => record_error(&mut snap, e),
                     }
@@ -944,16 +975,11 @@ impl Backend {
     /// Loose-rule manual scan. `Demo` synthesizes one candidate per unmatched game;
     /// `Live` re-runs `assets.scan` against the bundled loose rules file.
     fn manual_scan(&mut self) -> Result<Box<ScanSnapshot>, HostError> {
-        const MANUAL_RULES: &str = "rules/asset-rules-manual.json";
         match self {
             Backend::Demo(d) => Ok(Box::new(d.manual_snapshot())),
             Backend::Offline(msg) => Err(HostError { code: "offline".into(), message: msg.clone(), permission: None }),
             Backend::Live(h) => {
-                let v = h.call(
-                    "assets.scan",
-                    json!({ "rules_path": MANUAL_RULES, "mode": "fast" }),
-                    Duration::from_secs(60),
-                )?;
+                let v = h.scan_with_rules(&HOST_MANUAL_RULES_PATHS, "fast", Duration::from_secs(60))?;
                 Ok(Box::new(ScanSnapshot::from_json(&v)))
             }
         }
@@ -1134,8 +1160,23 @@ mod tests {
                         json!({ "volumes": [{ "key": "uuid:TF2", "label": "EASYROMS", "indexed": true, "indexed_files": 42, "indexed_zips": 5, "scan_mode": "fast" }] })
                     }
                     "assets.scan" => {
+                        // Broker resolves rules_path against the installed package root; on
+                        // exFAT TF1 the rules are mirrored under about/ so try it first and
+                        // fall back to rules/ when the broker reports not_found.
+                        assert_eq!(req["params"]["rules_path"], "about/rules/asset-rules.json");
+                        writeln!(
+                            server_sock,
+                            "{}",
+                            json!({ "id": id, "ok": false, "error": { "code": "not_found", "message": "rules_path not found" } })
+                        )
+                        .unwrap();
+                        let mut next = String::new();
+                        reader.read_line(&mut next).unwrap();
+                        let req: Value = serde_json::from_str(&next).unwrap();
+                        assert_eq!(req["method"], "assets.scan");
                         assert_eq!(req["params"]["rules_path"], "rules/asset-rules.json");
-                        json!({
+                        let id = req["id"].as_u64().unwrap();
+                        let result = json!({
                             "unindexed_volumes": [],
                             "results": [{
                                 "id": "io.gizlet.nes.contra",
@@ -1143,7 +1184,9 @@ mod tests {
                                 "repo": "gizlet.io/idy/nes-contra",
                                 "matches": [{ "volume": "uuid:TF2", "label": "EASYROMS", "display_path": "roms/nes/Contra.nes" }]
                             }]
-                        })
+                        });
+                        writeln!(server_sock, "{}", json!({ "id": id, "ok": true, "result": result })).unwrap();
+                        continue;
                     }
                     "store.install" => {
                         json!({ "accepted": true, "queued": ["gizlet.io/idy/nes-contra"], "already_installed": [], "rejected": [] })
@@ -1169,7 +1212,7 @@ mod tests {
         assert!(parsed_vol.indexed);
 
         let scan_val = host
-            .call("assets.scan", json!({ "rules_path": RELATIVE_RULES_PATH, "mode": "fast" }), FAST_TIMEOUT)
+            .scan_with_rules(&HOST_RULES_PATHS, "fast", FAST_TIMEOUT)
             .unwrap();
         let scan = ScanSnapshot::from_json(&scan_val);
         assert_eq!(scan.results.len(), 1);

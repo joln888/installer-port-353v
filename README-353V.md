@@ -1,6 +1,13 @@
 # 移植游戏安装器 - 夸克网盘及353V专属版
 
-基于 [gizlet/installer-port](http://github.com/gizlet/installer-port) 的专属版（v0.2.4，app id `io.gizlet.installer-port-353v`）。
+基于 [gizlet/installer-port](http://github.com/gizlet/installer-port) 的专属版（v0.2.5，app id `io.gizlet.installer-port-353v`）。
+
+## v0.2.5 变更
+
+- **修复：主机服务返回「rules path not found」**。Gizlet OS 的 host 代理解析 `assets.scan` 的 `rules_path` 时只看**已安装包根目录**（`/media/tf1/apps/<id>/`），而 exFAT TF1 上 launcher 会把除白名单外的所有文件打进 `payload.sqfs`，`rules/` 目录对代理不可见。0.2.1–0.2.4 的严格扫描和 0.2.4 的手动匹配都受此影响。
+  - 打包时把两份规则文件镜像到 `about/rules/`（`about/` 是 launcher 少数会原样复制到包根的目录）
+  - 扫描时先试 `about/rules/…`，代理返回 `not_found` 再回退 `rules/…`，兼容非 exFAT 布局
+- 这个缺陷是上游 [gizlet/installer-port](http://github.com/gizlet/installer-port) 继承的（其 host_broker 单测把规则直接写在包根，绕过了 storage_v2 的打包流程）。
 
 ## v0.2.4 变更
 
