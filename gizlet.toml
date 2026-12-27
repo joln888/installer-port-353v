@@ -1,5 +1,5 @@
 id = "io.gizlet.installer-port-353v"
-version = "0.2.3"
+version = "0.2.4"
 name = "Port Games Installer - Quark Drive & RG353V Edition"
 kind = "app"
 category = "app"
@@ -57,8 +57,8 @@ actions = { zh-CN = "安装匹配游戏、启动已安装游戏，或下载夸�
 
 [[controls]]
 button = "x"
-action = "Batch-install all matched games"
-actions = { zh-CN = "批量安装所有可安装游戏", zh-TW = "批次安裝所有可安裝遊戲", ja = "一致した全ゲームを一括インストール" }
+action = "Batch install, or manual path match on a missing game"
+actions = { zh-CN = "批量安装；在未找到的行上手动匹配本地路径", zh-TW = "批次安裝；在未找到的行上手動匹配本地路徑", ja = "一括インストール、未発見行では手動マッチ" }
 
 [[controls]]
 button = "y"

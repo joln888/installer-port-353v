@@ -578,6 +578,39 @@ impl DemoHost {
         }
     }
 
+    /// Loose manual-match candidates for every game without a strict match and not installed.
+    fn manual_snapshot(&self) -> ScanSnapshot {
+        let mut results = Vec::new();
+        for game in &self.catalog.games {
+            let already = self
+                .scan
+                .results
+                .iter()
+                .any(|r| r.id == game.id && !r.matches.is_empty())
+                || self.installed.contains_key(&game.id);
+            if already {
+                continue;
+            }
+            for slot in &game.slots {
+                results.push(RuleScanResult {
+                    id: game.id.clone(),
+                    asset: slot.asset.clone(),
+                    repo: game.repo.clone(),
+                    matches: vec![ScanMatch {
+                        volume: "uuid:TF2-EASYROMS".into(),
+                        label: "EASYROMS".into(),
+                        display_path: format!(
+                            "ports/{}",
+                            game.name.to_ascii_lowercase().replace(' ', "-").replace(':', "")
+                        ),
+                        zip_entry: None,
+                    }],
+                });
+            }
+        }
+        ScanSnapshot { unindexed_volumes: Vec::new(), results }
+    }
+
     fn refresh_index(&mut self) -> (usize, usize, HostSnapshot) {
         if !self.usb_indexed {
             self.usb_indexed = true;
@@ -736,6 +769,9 @@ pub enum HostCmd {
     Install { repos: Vec<String>, batch: bool },
     Launch { id: String, display_name: String },
     DrainEvents,
+    /// Stateless loose-rule scan (`rules/asset-rules-manual.json`) for the
+    /// manual path-matching flow: returns candidates without touching snapshots.
+    ManualScan,
 }
 
 pub enum HostReply {
@@ -745,6 +781,7 @@ pub enum HostReply {
     InstallResult { batch: bool, result: Result<InstallOutcome, HostError> },
     LaunchResult { display_name: String, result: Result<LaunchOutcome, HostError> },
     Event(String),
+    ManualScan { result: Result<Box<ScanSnapshot>, HostError> },
 }
 
 enum Backend {
@@ -903,6 +940,24 @@ impl Backend {
             Backend::Demo(_) | Backend::Offline(_) => Vec::new(),
         }
     }
+
+    /// Loose-rule manual scan. `Demo` synthesizes one candidate per unmatched game;
+    /// `Live` re-runs `assets.scan` against the bundled loose rules file.
+    fn manual_scan(&mut self) -> Result<Box<ScanSnapshot>, HostError> {
+        const MANUAL_RULES: &str = "rules/asset-rules-manual.json";
+        match self {
+            Backend::Demo(d) => Ok(Box::new(d.manual_snapshot())),
+            Backend::Offline(msg) => Err(HostError { code: "offline".into(), message: msg.clone(), permission: None }),
+            Backend::Live(h) => {
+                let v = h.call(
+                    "assets.scan",
+                    json!({ "rules_path": MANUAL_RULES, "mode": "fast" }),
+                    Duration::from_secs(60),
+                )?;
+                Ok(Box::new(ScanSnapshot::from_json(&v)))
+            }
+        }
+    }
 }
 
 fn record_error(snap: &mut HostSnapshot, err: HostError) {
@@ -1011,6 +1066,12 @@ impl HostWorker {
                             if rep_tx.send(HostReply::Event(event)).is_err() {
                                 return;
                             }
+                        }
+                    }
+                    HostCmd::ManualScan => {
+                        let result = backend.manual_scan();
+                        if rep_tx.send(HostReply::ManualScan { result }).is_err() {
+                            break;
                         }
                     }
                 }

@@ -18,6 +18,17 @@ pub const TABS: usize = 4;
 pub enum Screen {
     Main,
     Pan,
+    Manual,
+}
+
+/// Manual path-matching picker state (loose-rule candidates for one game).
+pub struct ManualPick {
+    pub game_id: String,
+    pub game_name: String,
+    pub candidates: Vec<crate::host::ScanMatch>,
+    pub selected: usize,
+    pub scroll: f32,
+    pub target_scroll: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +92,8 @@ pub struct MatchSummary {
     pub display_path: String,
     pub zip_entry: Option<String>,
     pub extra_slots: Vec<String>,
+    /// True when this location came from a user-confirmed manual match.
+    pub manual: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -204,6 +217,12 @@ pub struct App {
     pub pan_probe_qs: HashMap<String, String>,
     /// Game ids with a probe search currently queued/running.
     pub pan_probing: HashSet<String>,
+    /// User-confirmed manual matches: game id -> local match used when the
+    /// strict rules found nothing. Persisted via the pan config file.
+    pub manual_bindings: HashMap<String, crate::pan::ManualBinding>,
+    /// Open manual-match picker (loose-rule candidates for one game).
+    pub manual_pick: Option<ManualPick>,
+    pub manual_busy: bool,
     pub pan_path: Vec<crate::pan::PathSeg>,
     pub pan_items: Vec<crate::pan::PanEntry>,
     pub pan_selected: usize,
@@ -284,6 +303,9 @@ impl App {
             pan_hits: HashMap::new(),
             pan_probe_qs: HashMap::new(),
             pan_probing: HashSet::new(),
+            manual_bindings: HashMap::new(),
+            manual_pick: None,
+            manual_busy: false,
             pan_path: Vec::new(),
             pan_items: Vec::new(),
             pan_selected: 0,
@@ -379,6 +401,18 @@ impl App {
             TapAction::PanLoginStart => self.pan_login_begin(false),
             TapAction::PanLoginRegen => self.pan_login_begin(true),
             TapAction::PanKbKey(i) => self.pan_kb_press(i),
+            TapAction::ManualRow(i) => {
+                if self.manual_busy {
+                    return;
+                }
+                let selected = self.manual_pick.as_ref().map(|p| p.selected);
+                if selected == Some(i) {
+                    // Same-row second tap = confirm (mirrors the pan/row pattern).
+                    self.confirm_manual_pick();
+                } else if let Some(pick) = &mut self.manual_pick {
+                    pick.selected = i;
+                }
+            }
         }
     }
 
@@ -562,10 +596,16 @@ impl App {
 
     fn handle_pan_reply(&mut self, reply: PanReply) {
         match reply {
-            PanReply::Config { logged_in, root_dir, download_dir, error } => {
+            PanReply::Config { logged_in, root_dir, download_dir, manual_bindings, error } => {
                 self.pan_logged_in = logged_in;
                 self.pan_cfg_root = root_dir;
                 self.pan_cfg_dir = download_dir;
+                let map: HashMap<String, crate::pan::ManualBinding> =
+                    manual_bindings.into_iter().collect();
+                if self.manual_bindings != map {
+                    self.manual_bindings = map;
+                    self.recompute_rows();
+                }
                 if let Some(e) = error {
                     self.toast(e, ToastKind::Error);
                 }
@@ -723,6 +763,7 @@ impl App {
             &self.pending_installs,
             &self.scan,
             &self.pan_hits,
+            &self.manual_bindings,
         );
         rows.sort_by_key(|r| (r.state.sort_rank(), r.original_index));
         self.rows = rows;
@@ -757,6 +798,13 @@ impl App {
                 _ => None,
             })
             .collect()
+    }
+
+    /// True when the selected row on the current tab is a not-found row (X opens manual match).
+    pub fn selected_row_is_not_found(&self) -> bool {
+        let visible = self.visible_rows();
+        let idx = self.selected[self.tab.index()];
+        visible.get(idx).is_some_and(|r| matches!(r.state, RowState::NotFound { .. }))
     }
 
     pub fn active_banner(&self) -> Option<Banner> {
@@ -849,7 +897,123 @@ impl App {
         match self.screen {
             Screen::Main => self.update_main(c, now, dt),
             Screen::Pan => self.update_pan(c, now, dt),
+            Screen::Manual => self.update_manual(c),
         }
+    }
+
+    /// Opens the loose-rule manual-match picker for the selected NotFound row.
+    fn open_manual_pick(&mut self) {
+        if self.busy.is_some() || self.manual_busy {
+            return;
+        }
+        if self.offline_reason.is_some() {
+            self.toast(self.lang.pick("主机服务离线，无法扫描", "Host service is offline").into(), ToastKind::Warn);
+            return;
+        }
+        if !self.is_demo && !self.hello.can("assets.scan") {
+            self.missing_permissions.insert("assets.scan".into());
+            self.toast(
+                self.lang.pick("缺少 assets.scan 权限，请在应用详情中开启", "Enable assets.scan in App Details").into(),
+                ToastKind::Warn,
+            );
+            return;
+        }
+        let visible = self.visible_rows();
+        let idx = self.selected[self.tab.index()];
+        let Some(row) = visible.get(idx) else {
+            return;
+        };
+        let game_id = row.game.id.clone();
+        let game_name = row.game.display_name(self.lang).to_string();
+        self.manual_busy = true;
+        self.manual_pick = Some(ManualPick {
+            game_id,
+            game_name: game_name.clone(),
+            candidates: Vec::new(),
+            selected: 0,
+            scroll: 0.0,
+            target_scroll: 0.0,
+        });
+        self.screen = Screen::Manual;
+        self.toast(
+            format!("{}「{}」…", self.lang.pick("正在宽松扫描", "Loose-scanning for"), game_name),
+            ToastKind::Info,
+        );
+        self.worker.send(HostCmd::ManualScan);
+    }
+
+    fn update_manual(&mut self, c: &Controls) {
+        // Smooth scroll interpolation for the candidate list.
+        if let Some(pick) = &mut self.manual_pick {
+            let diff = pick.target_scroll - pick.scroll;
+            if diff.abs() < 0.5 {
+                pick.scroll = pick.target_scroll;
+            } else {
+                pick.scroll += diff * 0.4;
+            }
+        }
+        if self.manual_busy {
+            if c.pressed(Button::B) {
+                self.manual_pick = None;
+                self.manual_busy = false;
+                self.screen = Screen::Main;
+            }
+            return;
+        }
+        let Some(pick) = &mut self.manual_pick else {
+            self.screen = Screen::Main;
+            return;
+        };
+        let count = pick.candidates.len();
+        if count > 0 {
+            if c.nav(Button::Down) {
+                pick.selected = (pick.selected + 1).min(count - 1);
+            }
+            if c.nav(Button::Up) {
+                pick.selected = pick.selected.saturating_sub(1);
+            }
+            if c.pressed(Button::R2) {
+                pick.selected = (pick.selected + 5).min(count - 1);
+            }
+            if c.pressed(Button::L2) {
+                pick.selected = pick.selected.saturating_sub(5);
+            }
+        }
+        if c.pressed(Button::B) {
+            self.manual_pick = None;
+            self.screen = Screen::Main;
+            return;
+        }
+        if c.pressed(Button::A) {
+            self.confirm_manual_pick();
+        }
+    }
+
+    /// Binds the currently selected loose-match candidate to its game and persists it.
+    fn confirm_manual_pick(&mut self) {
+        let Some(pick) = self.manual_pick.as_ref() else {
+            return;
+        };
+        let Some(m) = pick.candidates.get(pick.selected).cloned() else {
+            return;
+        };
+        let game_id = pick.game_id.clone();
+        let name = pick.game_name.clone();
+        let binding = crate::pan::ManualBinding { volume: m.volume, label: m.label, display_path: m.display_path };
+        self.manual_bindings.insert(game_id.clone(), binding);
+        let mut map = std::collections::BTreeMap::new();
+        for (gid, b) in &self.manual_bindings {
+            map.insert(gid.clone(), b.clone());
+        }
+        self.pan.send(PanCmd::SetManualBindings { bindings: map });
+        self.manual_pick = None;
+        self.screen = Screen::Main;
+        self.recompute_rows();
+        let msg = match self.lang {
+            Lang::Zh => format!("已手动匹配「{name}」，按 A 安装"),
+            Lang::En => format!("Manual match set for {name}; press A to install"),
+        };
+        self.toast(msg, ToastKind::Success);
     }
 
     fn update_main(&mut self, c: &Controls, now: f64, dt: f32) {
@@ -914,7 +1078,13 @@ impl App {
             self.trigger_refresh_index();
         }
         if c.pressed(Button::X) {
-            self.trigger_batch_install();
+            // On a not-found row, X opens the manual path-matching picker
+            // instead of the (meaningless) batch install.
+            if self.selected_row_is_not_found() {
+                self.open_manual_pick();
+            } else {
+                self.trigger_batch_install();
+            }
         }
         if c.pressed(Button::A) {
             self.trigger_primary_action();
@@ -1007,12 +1177,20 @@ impl App {
             HostReply::IndexRefreshed { volumes_refreshed, indexed_files, snapshot } => {
                 self.busy = None;
                 self.host_error = None;
+                let no_indexed_volumes = snapshot.volumes.iter().all(|v| !v.indexed);
                 self.apply_snapshot(*snapshot);
-                let msg = match lang {
+                let mut msg = match lang {
                     Lang::Zh => format!("已刷新 {volumes_refreshed} 个存储卷（{indexed_files} 个文件）"),
                     Lang::En => format!("Refreshed {volumes_refreshed} volume(s) ({indexed_files} files)"),
                 };
-                self.toast(msg, ToastKind::Success);
+                if no_indexed_volumes {
+                    let warn = match lang {
+                        Lang::Zh => " ⚠ 未检测到已索引的存储卷（游戏卡未插入？）",
+                        Lang::En => " ⚠ No indexed volumes detected (is the game card inserted?)",
+                    };
+                    msg.push_str(warn);
+                }
+                self.toast(msg, if no_indexed_volumes { ToastKind::Warn } else { ToastKind::Success });
             }
             HostReply::InstallResult { batch, result } => {
                 self.busy = None;
@@ -1065,6 +1243,48 @@ impl App {
                 }
                 Err(err) => self.handle_host_error(err),
             },
+            HostReply::ManualScan { result } => {
+                self.manual_busy = false;
+                let Some(pick) = &mut self.manual_pick else {
+                    return;
+                };
+                match result {
+                    Ok(snap) => {
+                        let mut candidates: Vec<crate::host::ScanMatch> = Vec::new();
+                        for r in &snap.results {
+                            if r.id == pick.game_id {
+                                candidates.extend(r.matches.iter().cloned());
+                            }
+                        }
+                        candidates.dedup();
+                        let n = candidates.len();
+                        pick.candidates = candidates;
+                        pick.selected = 0;
+                        let game = pick.game_name.clone();
+                        let msg = if n == 0 {
+                            match lang {
+                                Lang::Zh => format!(
+                                    "宽松扫描未找到「{game}」的候选：请确认游戏数据已拷入存储卡（按 B 返回后按 Y 刷新索引）"
+                                ),
+                                Lang::En => format!(
+                                    "No loose candidates for {game}: copy the game data onto the card (B back, then Y to refresh)"
+                                ),
+                            }
+                        } else {
+                            match lang {
+                                Lang::Zh => format!("宽松扫描找到 {n} 个候选，按 A 选择确认"),
+                                Lang::En => format!("{n} candidate(s) found; press A to confirm"),
+                            }
+                        };
+                        self.toast(msg, if n == 0 { ToastKind::Warn } else { ToastKind::Success });
+                    }
+                    Err(err) => {
+                        self.manual_pick = None;
+                        self.screen = Screen::Main;
+                        self.handle_host_error(err);
+                    }
+                }
+            }
             HostReply::Event(event) => match event.as_str() {
                 "downloads.changed" => {
                     self.worker.send(HostCmd::PollProgress);
@@ -1258,8 +1478,8 @@ impl App {
                 self.toast(
                     self.lang
                         .pick(
-                            "本地与夸克网盘均未找到该游戏资源",
-                            "Found neither locally nor on the Quark drive",
+                            "本地与网盘均未找到 · 按 X 手动匹配本地路径",
+                            "Not found locally or on drive · press X to match a path manually",
                         )
                         .into(),
                     ToastKind::Info,
@@ -1270,6 +1490,7 @@ impl App {
 }
 
 /// Computes grouped row states from rules, installed apps, active downloads, and stateless L1 scan results.
+/// `manual_bindings` (user-confirmed loose matches) fill slots the strict rules missed.
 pub fn compute_game_rows(
     games: &[GameEntry],
     installed: &HashMap<String, InstalledApp>,
@@ -1277,14 +1498,24 @@ pub fn compute_game_rows(
     pending_installs: &HashSet<String>,
     scan: &ScanSnapshot,
     pan_hits: &HashMap<String, Option<crate::pan::PanEntry>>,
+    manual_bindings: &HashMap<String, crate::pan::ManualBinding>,
 ) -> Vec<GameRow> {
     let mut rows = Vec::with_capacity(games.len());
 
     for (original_index, game) in games.iter().enumerate() {
-        // Match every declared slot against scan.results.
+        // Match every declared slot against scan.results, falling back to the
+        // user's manual binding for slots the strict rules could not find.
+        let binding = manual_bindings.get(&game.id);
+        let manual_match = binding.map(|b| crate::host::ScanMatch {
+            volume: b.volume.clone(),
+            label: b.label.clone(),
+            display_path: b.display_path.clone(),
+            zip_entry: None,
+        });
         let mut slot_matches = Vec::with_capacity(game.slots.len());
         let mut missing_slots = Vec::new();
         let mut found_preview: Option<String> = None;
+        let mut any_manual = false;
 
         for slot in &game.slots {
             let best = scan
@@ -1296,13 +1527,21 @@ pub fn compute_game_rows(
                         && (r.repo.is_empty() || game.repo.is_empty() || r.repo == game.repo)
                         && !r.matches.is_empty()
                 })
-                .and_then(|r| r.matches.first());
+                .and_then(|r| r.matches.first())
+                .cloned()
+                .or_else(|| manual_match.clone());
 
             if let Some(m) = best {
+                let is_manual = scan
+                    .results
+                    .iter()
+                    .find(|r| r.id == game.id && r.asset == slot.asset && !r.matches.is_empty())
+                    .is_none();
+                any_manual |= is_manual;
                 if found_preview.is_none() {
                     found_preview = Some(format!("{}: {}/{}", slot.asset, m.label, m.display_path));
                 }
-                slot_matches.push((slot.asset.clone(), m.clone()));
+                slot_matches.push((slot.asset.clone(), m));
             } else {
                 missing_slots.push(slot.asset.clone());
             }
@@ -1324,6 +1563,7 @@ pub fn compute_game_rows(
                     display_path: m.display_path,
                     zip_entry: m.zip_entry,
                     extra_slots,
+                    manual: any_manual,
                 }
             })
         } else {
@@ -1391,7 +1631,7 @@ mod tests {
                 }],
             }],
         };
-        let rows = compute_game_rows(std::slice::from_ref(&game), &HashMap::new(), &[], &HashSet::new(), &partial_scan, &HashMap::new());
+        let rows = compute_game_rows(std::slice::from_ref(&game), &HashMap::new(), &[], &HashSet::new(), &partial_scan, &HashMap::new(), &HashMap::new());
         match &rows[0].state {
             RowState::NotFound { missing_slots, found_preview, .. } => {
                 assert_eq!(missing_slots, &vec!["bios".to_string()]);
@@ -1413,7 +1653,7 @@ mod tests {
                 zip_entry: None,
             }],
         });
-        let rows = compute_game_rows(&[game], &HashMap::new(), &[], &HashSet::new(), &full_scan, &HashMap::new());
+        let rows = compute_game_rows(&[game], &HashMap::new(), &[], &HashSet::new(), &full_scan, &HashMap::new(), &HashMap::new());
         match &rows[0].state {
             RowState::Installable { loc } => {
                 assert_eq!(loc.volume_label, "EASYROMS");
@@ -1436,7 +1676,7 @@ mod tests {
         };
         let mut hits = HashMap::new();
         hits.insert(game.id.clone(), Some(hit));
-        let rows = compute_game_rows(&[game], &HashMap::new(), &[], &HashSet::new(), &ScanSnapshot::default(), &hits);
+        let rows = compute_game_rows(&[game], &HashMap::new(), &[], &HashSet::new(), &ScanSnapshot::default(), &hits, &HashMap::new());
         match &rows[0].state {
             RowState::NotFound { pan_hit: Some(e), .. } => {
                 assert_eq!(e.name, "alien-front.zip");
@@ -1448,8 +1688,69 @@ mod tests {
         let mut none = HashMap::new();
         none.insert("io.gizlet.naomi.alien-front".to_string(), None);
         let game = sample_multi_slot_game();
-        let rows = compute_game_rows(&[game], &HashMap::new(), &[], &HashSet::new(), &ScanSnapshot::default(), &none);
+        let rows = compute_game_rows(&[game], &HashMap::new(), &[], &HashSet::new(), &ScanSnapshot::default(), &none, &HashMap::new());
         assert!(matches!(&rows[0].state, RowState::NotFound { pan_hit: None, .. }));
+    }
+
+    #[test]
+    fn manual_binding_fills_unmatched_slots() {
+        let game = sample_multi_slot_game();
+        let mut manual = HashMap::new();
+        manual.insert(
+            game.id.clone(),
+            crate::pan::ManualBinding {
+                volume: "uuid:TF2".into(),
+                label: "EASYROMS".into(),
+                display_path: "ports/my-game-data".into(),
+            },
+        );
+        // Strict scan empty: the manual binding turns the row installable.
+        let rows = compute_game_rows(
+            std::slice::from_ref(&game),
+            &HashMap::new(),
+            &[],
+            &HashSet::new(),
+            &ScanSnapshot::default(),
+            &HashMap::new(),
+            &manual,
+        );
+        match &rows[0].state {
+            RowState::Installable { loc } => {
+                assert!(loc.manual, "loc must be flagged manual");
+                assert_eq!(loc.display_path, "ports/my-game-data");
+                assert_eq!(loc.volume_label, "EASYROMS");
+            }
+            other => panic!("expected Installable from manual binding, got {other:?}"),
+        }
+
+        // Strict match wins: the manual binding must NOT flag the row.
+        let mut strict_scan = ScanSnapshot::default();
+        for slot in &game.slots {
+            strict_scan.results.push(crate::host::RuleScanResult {
+                id: game.id.clone(),
+                asset: slot.asset.clone(),
+                repo: game.repo.clone(),
+                matches: vec![crate::host::ScanMatch {
+                    volume: "uuid:TF2".into(),
+                    label: "EASYROMS".into(),
+                    display_path: format!("roms/x/{0}.bin", slot.asset),
+                    zip_entry: None,
+                }],
+            });
+        }
+        let rows = compute_game_rows(
+            &[game],
+            &HashMap::new(),
+            &[],
+            &HashSet::new(),
+            &strict_scan,
+            &HashMap::new(),
+            &manual,
+        );
+        match &rows[0].state {
+            RowState::Installable { loc } => assert!(!loc.manual, "strict match must not be manual"),
+            other => panic!("expected Installable from strict scan, got {other:?}"),
+        }
     }
 
     #[test]
@@ -1472,6 +1773,7 @@ mod tests {
             &HashSet::new(),
             &ScanSnapshot::default(),
             &HashMap::new(),
+            &HashMap::new(),
         );
         assert!(matches!(rows[0].state, RowState::Installing { percent: Some(50), .. }));
 
@@ -1486,7 +1788,7 @@ mod tests {
                 version: "1.0.0".into(),
             },
         );
-        let rows = compute_game_rows(&[game], &installed, &[], &HashSet::new(), &ScanSnapshot::default(), &HashMap::new());
+        let rows = compute_game_rows(&[game], &installed, &[], &HashSet::new(), &ScanSnapshot::default(), &HashMap::new(), &HashMap::new());
         assert!(matches!(rows[0].state, RowState::Installed { playability: Playability::Missing, .. }));
     }
 }

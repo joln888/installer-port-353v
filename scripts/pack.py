@@ -39,6 +39,12 @@ rules_dst = app / "rules" / "asset-rules.json"
 rules_dst.parent.mkdir(parents=True, exist_ok=True)
 shutil.copyfile(rules_src, rules_dst)
 
+# Loose content-signature rules used by the manual path-matching flow.
+manual_src = root / "rules" / "asset-rules-manual.json"
+if not manual_src.is_file():
+    sys.exit(f"pack.py: missing {manual_src}")
+shutil.copyfile(manual_src, app / "rules" / "asset-rules-manual.json")
+
 # Build manifest.json; Schema 3 is required whenever `platform` (or other Schema 3 fields) is set.
 needs_schema3 = (
     spec.get("kind") == "runtime"

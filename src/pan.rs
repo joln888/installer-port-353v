@@ -84,16 +84,31 @@ pub struct PathSeg {
     pub name: String,
 }
 
+/// One user-confirmed manual match: the game's data root on a local volume.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ManualBinding {
+    pub volume: String,
+    pub label: String,
+    pub display_path: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct PanConfig {
     pub cookie: String,
     pub root_dir: String,
     pub download_dir: PathBuf,
+    /// game id -> manual binding, persisted in `quark.json` under `manual_bindings`.
+    pub manual_bindings: BTreeMap<String, ManualBinding>,
 }
 
 impl PanConfig {
     fn load() -> Self {
-        let mut cfg = Self { cookie: String::new(), root_dir: "tf2".into(), download_dir: PathBuf::from("pan-downloads") };
+        let mut cfg = Self {
+            cookie: String::new(),
+            root_dir: "tf2".into(),
+            download_dir: PathBuf::from("pan-downloads"),
+            manual_bindings: BTreeMap::new(),
+        };
         let path = config_path();
         if let Ok(text) = std::fs::read_to_string(&path) {
             if let Ok(v) = serde_json::from_str::<Value>(&text) {
@@ -110,6 +125,18 @@ impl PanConfig {
                 if let Some(s) = v["download_dir"].as_str() {
                     if !s.trim().is_empty() {
                         cfg.download_dir = PathBuf::from(s.trim());
+                    }
+                }
+                if let Some(map) = v["manual_bindings"].as_object() {
+                    for (gid, val) in map {
+                        let binding = ManualBinding {
+                            volume: val["volume"].as_str().unwrap_or_default().to_string(),
+                            label: val["label"].as_str().unwrap_or_default().to_string(),
+                            display_path: val["display_path"].as_str().unwrap_or_default().to_string(),
+                        };
+                        if !binding.display_path.is_empty() {
+                            cfg.manual_bindings.insert(gid.clone(), binding);
+                        }
                     }
                 }
             }
@@ -139,6 +166,28 @@ impl PanConfig {
         let text = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
         std::fs::write(&path, text).map_err(|e| format!("写入 {} 失败：{e}", path.display()))
     }
+
+    /// Read-modify-write `manual_bindings` in `quark.json`, preserving cookies and options.
+    fn save_manual_bindings(bindings: &BTreeMap<String, ManualBinding>) -> Result<(), String> {
+        let path = config_path();
+        let mut v = serde_json::from_str::<Value>(&std::fs::read_to_string(&path).unwrap_or_default()).unwrap_or_else(|_| json!({}));
+        let obj = bindings
+            .iter()
+            .map(|(gid, b)| {
+                (
+                    gid.clone(),
+                    json!({ "volume": b.volume, "label": b.label, "display_path": b.display_path }),
+                )
+            })
+            .collect::<serde_json::Map<String, Value>>();
+        if obj.is_empty() {
+            v.as_object_mut().map(|o| o.remove("manual_bindings"));
+        } else {
+            v["manual_bindings"] = Value::Object(obj);
+        }
+        let text = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
+        std::fs::write(&path, text).map_err(|e| format!("写入 {} 失败：{e}", path.display()))
+    }
 }
 
 #[derive(Debug)]
@@ -153,11 +202,19 @@ pub enum PanCmd {
     Search { q: String },
     Download { fid: String, name: String, size: u64 },
     CancelDownload,
+    /// Replace the persisted manual bindings with `bindings` (full-map write).
+    SetManualBindings { bindings: BTreeMap<String, ManualBinding> },
 }
 
 #[derive(Clone, Debug)]
 pub enum PanReply {
-    Config { logged_in: bool, root_dir: String, download_dir: String, error: Option<String> },
+    Config {
+        logged_in: bool,
+        root_dir: String,
+        download_dir: String,
+        manual_bindings: BTreeMap<String, ManualBinding>,
+        error: Option<String>,
+    },
     Qr { content: String },
     LoginStatus { state: i64, msg: String, done: bool },
     LoginDone { ok: bool, msg: String },
@@ -459,6 +516,7 @@ fn worker_loop(rx: Receiver<PanCmd>, ob: Arc<Mutex<Vec<PanReply>>>, cancel: Arc<
         logged_in: st.is_demo || !st.cfg.cookie.is_empty(),
         root_dir: st.cfg.root_dir.clone(),
         download_dir: st.cfg.download_dir.display().to_string(),
+        manual_bindings: st.cfg.manual_bindings.clone(),
         error: None,
     });
 
@@ -471,8 +529,19 @@ fn worker_loop(rx: Receiver<PanCmd>, ob: Arc<Mutex<Vec<PanReply>>>, cancel: Arc<
                     logged_in: st.is_demo || !st.cfg.cookie.is_empty(),
                     root_dir: st.cfg.root_dir.clone(),
                     download_dir: st.cfg.download_dir.display().to_string(),
+                    manual_bindings: st.cfg.manual_bindings.clone(),
                     error: None,
                 });
+            }
+            PanCmd::SetManualBindings { bindings } => {
+                st.cfg.manual_bindings = bindings.clone();
+                let msg = match PanConfig::save_manual_bindings(&bindings) {
+                    Ok(()) => String::new(),
+                    Err(e) => e,
+                };
+                if !msg.is_empty() {
+                    push(&ob, PanReply::Info { msg });
+                }
             }
             PanCmd::LoginStart | PanCmd::LoginRegen => {
                 if st.is_demo {

@@ -1,0 +1,89 @@
+{
+  "schema": 1,
+  "slug": "port",
+  "title": "Port Games Manual Match",
+  "titles": {
+    "zh-CN": "移植游戏手动匹配",
+    "zh-TW": "移植遊戲手動匹配",
+    "ja": "移植ゲーム手動マッチ"
+  },
+  "subtitle": "Loose content-signature candidates for manual path matching",
+  "accent": "#8b5294",
+  "entries": [
+    {
+      "repo": "github.com/gizlet/openbryo-nv",
+      "id": "io.gizlet.openbryo-nv",
+      "name": "Fallout: New Vegas",
+      "names": { "zh-CN": "辐射：新维加斯" },
+      "asset": "gamedata",
+      "kind": "dir",
+      "detect": [
+        { "dirs": [], "files": ["FalloutNV.esm"] },
+        { "dirs": [], "files": ["Data/FalloutNV.esm"] },
+        { "dirs": [], "files": [".openbryo/pack.json"] }
+      ]
+    },
+    {
+      "repo": "gizlet.io/idy/gta-sa",
+      "id": "io.gizlet.gta-sa",
+      "name": "Grand Theft Auto: San Andreas",
+      "names": { "zh-CN": "侠盗猎车手：圣安地列斯" },
+      "asset": "gamedata",
+      "kind": "dir",
+      "detect": [
+        { "dirs": [], "files": ["libGTASA.so"] },
+        { "dirs": [], "files": ["CINFO.BIN"] },
+        { "dirs": [], "files": ["gamedata/libGTASA.so"] }
+      ]
+    },
+    {
+      "repo": "gizlet.io/idy/pvz-godot",
+      "id": "io.gizlet.pvz-godot",
+      "name": "Plants vs. Zombies (Godot)",
+      "names": { "zh-CN": "植物大战僵尸" },
+      "asset": "game",
+      "kind": "file",
+      "detect": [
+        { "extensions": [".pck"] }
+      ]
+    },
+    {
+      "repo": "gizlet.io/idy/stardew-valley",
+      "id": "io.gizlet.stardew-valley",
+      "name": "Stardew Valley",
+      "names": { "zh-CN": "星露谷物语" },
+      "asset": "gamedata",
+      "kind": "dir",
+      "detect": [
+        { "dirs": [], "files": ["Stardew Valley.exe"] },
+        { "dirs": [], "files": ["StardewValley.GameData.dll"] }
+      ]
+    },
+    {
+      "repo": "gizlet.io/idy/pal4in1",
+      "id": "io.gizlet.pal4in1",
+      "name": "Sword and Fairy Collection (4-in-1)",
+      "names": { "zh-CN": "仙剑奇侠传四合一" },
+      "asset": "gamedata",
+      "kind": "dir",
+      "detect": [
+        { "dirs": [], "files": ["data.mkf"] },
+        { "dirs": [], "files": ["95cn/data.mkf"] },
+        { "dirs": [], "files": ["doscn/data.mkf"] },
+        { "dirs": [], "files": ["word.dat"] }
+      ]
+    },
+    {
+      "repo": "github.com/gizlet/openrunic-tl2",
+      "id": "io.gizlet.openrunic-tl2",
+      "name": "Torchlight II",
+      "names": { "zh-CN": "火炬之光 2" },
+      "asset": "gamedata",
+      "kind": "dir",
+      "detect": [
+        { "dirs": [], "files": ["DATA.PAK"] },
+        { "dirs": [], "files": ["PAKS/DATA.PAK"] }
+      ]
+    }
+  ]
+}

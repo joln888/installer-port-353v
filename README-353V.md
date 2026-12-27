@@ -1,6 +1,12 @@
 # 移植游戏安装器 - 夸克网盘及353V专属版
 
-基于 [gizlet/installer-port](http://github.com/gizlet/installer-port) 的专属版（v0.2.3，app id `io.gizlet.installer-port-353v`）。
+基于 [gizlet/installer-port](http://github.com/gizlet/installer-port) 的专属版（v0.2.4，app id `io.gizlet.installer-port-353v`）。
+
+## v0.2.4 变更
+
+- **手动匹配（X 键）**：在「未找到」的行上按 X 进入宽松匹配——后台用内容特征规则（`rules/asset-rules-manual.json`，`dirs` 为空 + 单特征文件锚点，不限目录名）扫描全部已索引存储卷，列出候选目录，按 A 确认绑定。绑定持久化在 `quark.json` 的 `manual_bindings`，下次扫描直接命中；行变「手动匹配 · 可安装」后按 A 正常安装
+- **诊断增强**：刷新索引后若没有任何已索引存储卷，toast 直接提示「游戏卡未插入？」；未找到行的 A 键提示改为引导按 X 手动匹配
+- 按键：X 在普通行=批量安装，在未找到行=手动匹配
 
 ## v0.2.3 变更
 
@@ -44,7 +50,7 @@
 | 键 | 主界面 | 网盘界面 | 键盘 |
 |---|---|---|---|
 | A | 安装 / 启动 / 网盘下载 | 打开目录 / 下载 | 输入 |
-| X | 批量安装 | 搜索（开键盘） | 提交搜索 |
+| X | 批量安装 · 未找到行=手动匹配 | 搜索（开键盘） | 提交搜索 |
 | Y | 刷新 L1 索引 | 退格 | 退格 |
 | B | 退出 | 返回上级 / 关二维码 | 关闭 |
 | L1/R1 | 筛选页 | — | — |

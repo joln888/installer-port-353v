@@ -47,6 +47,8 @@ pub enum TapAction {
     PanKbKey(usize),
     RefreshIndex,
     BatchInstall,
+    /// Manual-match candidate row (tap selects, second tap confirms).
+    ManualRow(usize),
 }
 
 /// Character for a flat keyboard index (char rows only).
@@ -199,6 +201,7 @@ pub fn draw(app: &mut App, p: &mut Painter, c: &Controls) {
     match app.screen {
         Screen::Main => draw_main(app, p, c, &pal, accent, lang),
         Screen::Pan => draw_pan(app, p, c, &pal, accent, lang),
+        Screen::Manual => draw_manual(app, p, c, &pal, accent, lang),
     }
 }
 
@@ -588,9 +591,16 @@ fn draw_game_row(
             }
         }
         RowState::Installable { loc } => {
-            let badge = match lang {
-                Lang::Zh => format!("可安装 · {}", loc.volume_label),
-                Lang::En => format!("Installable · {}", loc.volume_label),
+            let badge = if loc.manual {
+                match lang {
+                    Lang::Zh => format!("手动匹配 · {}", loc.volume_label),
+                    Lang::En => format!("Manual · {}", loc.volume_label),
+                }
+            } else {
+                match lang {
+                    Lang::Zh => format!("可安装 · {}", loc.volume_label),
+                    Lang::En => format!("Installable · {}", loc.volume_label),
+                }
             };
             let detail = format_location(loc);
             let act = Some((pal.royal, pal.white, format!("{} {}", c.label(Button::A), lang.pick("安装", "Install"))));
@@ -655,8 +665,11 @@ fn draw_game_row(
                     lang.pick("未在已索引存储卷中找到匹配文件", "No matching local files found on indexed volumes")
                         .to_string()
                 };
-                let act =
-                    Some((pal.slate_soft, pal.faint, format!("{} {}", c.label(Button::A), lang.pick("不可用", "N/A"))));
+                let act = Some((
+                    pal.royal_soft,
+                    pal.royal_fg,
+                    format!("{} {}", c.label(Button::X), lang.pick("手动匹配", "Match Manually")),
+                ));
                 (
                     pal.slate,
                     pal.slate_soft,
@@ -821,7 +834,15 @@ fn draw_footer(app: &mut App, p: &mut Painter, c: &Controls, pal: &Palette, lang
 
     let hints: [(&str, &str); 7] = [
         (c.label(Button::A), lang.pick("安装/启动", "Install/Launch")),
-        (c.label(Button::X), lang.pick("批量安装", "Install All")),
+        // X is contextual: batch install normally, manual match on a not-found row.
+        (
+            c.label(Button::X),
+            if app.screen == Screen::Main && app.selected_row_is_not_found() {
+                lang.pick("手动匹配", "Match Manually")
+            } else {
+                lang.pick("批量安装", "Install All")
+            },
+        ),
         (c.label(Button::Y), lang.pick("刷新 L1 索引", "Refresh L1")),
         ("L1/R1", lang.pick("筛选", "Filter")),
         (c.label(Button::Start), lang.pick("夸克网盘", "Quark Drive")),
@@ -1035,6 +1056,157 @@ fn draw_pan(app: &mut App, p: &mut Painter, c: &Controls, pal: &Palette, accent:
 
 fn active_dl_count(dls: &[PanDl]) -> usize {
     dls.iter().filter(|d| !d.finished).count().min(3)
+}
+
+/// Manual path-matching picker: loose-rule candidates for one not-found game.
+fn draw_manual(app: &mut App, p: &mut Painter, c: &Controls, pal: &Palette, accent: Color, lang: Lang) {
+    let fs = app.font_scale;
+    let (w, h) = (p.w, p.h);
+    draw_common_chrome(app, p, pal, accent, lang);
+
+    // Header: title + game name pill.
+    p.rect(M, 22.0 * fs, 7.0, 52.0 * fs, 3.5, accent);
+    let title = lang.pick("手动匹配", "Manual Match");
+    p.text(title, M + 18.0, 14.0 * fs, 30.0 * fs, Weight::Display, pal.text);
+    if let Some(pick) = &app.manual_pick {
+        let name_fit = p.fit(&pick.game_name, w * 0.45, 15.0 * fs, Weight::Bold);
+        let nw = p.measure(&name_fit, 15.0 * fs, Weight::Bold) + 26.0;
+        let nx = w - M - nw;
+        p.rect(nx, 20.0 * fs, nw, 30.0 * fs, 15.0, pal.panel_hi);
+        p.outline(nx, 20.0 * fs, nw, 30.0 * fs, 15.0, 1.2, alpha(accent, 0.7));
+        p.text_center(&name_fit, nx + nw / 2.0, 20.0 * fs + 15.0 * fs, 15.0 * fs, Weight::Bold, pal.text);
+    }
+
+    // Sub-header.
+    let sub = lang.pick(
+        "从宽松匹配候选中选择该游戏的本地数据目录（不限目录名，按特征文件识别）",
+        "Pick this game's local data root from loose content-signature candidates",
+    );
+    let sub_fit = p.fit(&sub, w - 2.0 * M - 18.0, 14.0 * fs, Weight::Regular);
+    p.text(&sub_fit, M + 18.0, 74.0 * fs, 14.0 * fs, Weight::Regular, pal.muted);
+
+    let list_top = 108.0 * fs;
+    let list_bottom = h - 64.0 * fs;
+    let rh = row_h(fs);
+    let stride = row_stride(fs);
+
+    if app.manual_busy {
+        draw_banner(
+            p,
+            pal,
+            &crate::app::Banner {
+                kind: BannerKind::Busy,
+                text: lang
+                    .pick("正在按内容特征宽松扫描全部存储卷…", "Loose content-signature scan in progress…")
+                    .to_string(),
+            },
+            list_top + 4.0,
+            app.now,
+            fs,
+            w,
+        );
+    } else if let Some(pick) = &app.manual_pick {
+        let count = pick.candidates.len();
+        if count == 0 {
+            let cy = (list_top + list_bottom) / 2.0;
+            let box_w = (w - 2.0 * M).min(560.0);
+            let box_h = 132.0 * fs;
+            let bx = (w - box_w) / 2.0;
+            let by = cy - box_h / 2.0;
+            p.rect(bx, by, box_w, box_h, 16.0, pal.panel);
+            p.outline(bx, by, box_w, box_h, 16.0, 1.2, pal.line);
+            let t1 = lang.pick("没有找到候选目录", "No candidates found");
+            let t2 = lang.pick(
+                "确认游戏数据已拷入存储卡后按 B 返回，再按 Y 刷新索引",
+                "Copy the game data onto the card, B to go back, then Y to refresh",
+            );
+            p.text_center(t1, w / 2.0, by + 44.0 * fs, 20.0 * fs, Weight::Bold, pal.text);
+            let t2_fit = p.fit(t2, box_w - 40.0, 14.0 * fs, Weight::Regular);
+            p.text_center(&t2_fit, w / 2.0, by + 84.0 * fs, 14.0 * fs, Weight::Regular, pal.muted);
+        } else {
+            let view_h = (list_bottom - list_top).max(rh);
+            let total_h = count as f32 * stride - row_gap(fs) + 6.0;
+            let max_scroll = (total_h - view_h).max(0.0);
+            // Keep the selection in view (mirrors the pan list logic).
+            let pick = app.manual_pick.as_mut().expect("manual_pick checked above");
+            let sel_top = pick.selected.min(count - 1) as f32 * stride;
+            let sel_bot = sel_top + rh + 4.0;
+            let mut target = pick.target_scroll.clamp(0.0, max_scroll);
+            if sel_top < target + 6.0 {
+                target = (sel_top - 6.0).max(0.0);
+            } else if sel_bot > target + view_h - 6.0 {
+                target = (sel_bot - view_h + 6.0).min(max_scroll);
+            }
+            pick.target_scroll = target;
+            let scroll = pick.scroll.clamp(0.0, max_scroll);
+
+            let candidates: Vec<crate::host::ScanMatch> = pick.candidates.clone();
+            let selected = pick.selected;
+            p.push_clip(Rect { x: 0.0, y: list_top - 4.0, w, h: view_h + 8.0 });
+            for (i, m) in candidates.iter().enumerate() {
+                let y = list_top + 2.0 + i as f32 * stride - scroll;
+                if y + rh < list_top - 12.0 || y > list_bottom + 12.0 {
+                    continue;
+                }
+                let focused = i == selected;
+                let detail = format!("{}/{}", m.label, m.display_path);
+                let detail_fit = p.fit(&detail, w - 2.0 * M - 160.0 * fs, 15.0 * fs, Weight::Bold);
+                let bg = if focused { mix(pal.panel_hi, accent, 0.12) } else { pal.panel };
+                p.rect(M, y, w - 2.0 * M, rh, 14.0, bg);
+                if focused {
+                    p.outline(M, y, w - 2.0 * M, rh, 14.0, 1.4, alpha(accent, 0.85));
+                }
+                p.rect(M, y, 5.0, rh, 14.0, if focused { accent } else { pal.royal });
+                p.text(&detail_fit, M + 20.0, y + rh / 2.0 - 4.0 * fs, 15.0 * fs, Weight::Bold, pal.text);
+                if focused {
+                    let act = format!("{} {}", c.label(Button::A), lang.pick("确认绑定", "Bind"));
+                    let aw = p.measure(&act, 13.0 * fs, Weight::Bold) + 22.0;
+                    let ax = w - M - aw - 12.0;
+                    p.rect(ax, y + rh / 2.0 - 12.0 * fs, aw, 24.0 * fs, 12.0, alpha(accent, 0.85));
+                    p.text_center(&act, ax + aw / 2.0, y + rh / 2.0, 13.0 * fs, Weight::Bold, pal.white);
+                    app.tap_zones.push((Rect { x: M, y, w: w - 2.0 * M, h: rh }, TapAction::ManualRow(i)));
+                } else {
+                    app.tap_zones.push((Rect { x: M, y, w: w - 2.0 * M, h: rh }, TapAction::ManualRow(i)));
+                }
+            }
+            p.pop_clip();
+
+            let has_scrollbar = total_h > view_h + 1.0;
+            if has_scrollbar {
+                let track_x = w - M - 4.0;
+                let track_h = view_h - 4.0;
+                let thumb_h = (track_h * view_h / total_h).max(36.0);
+                let frac = (scroll / max_scroll).clamp(0.0, 1.0);
+                let thumb_y = list_top + 2.0 + frac * (track_h - thumb_h);
+                p.rect(track_x, list_top + 2.0, 4.0, track_h, 2.0, alpha(pal.line, 0.8));
+                p.rect(track_x, thumb_y, 4.0, thumb_h, 2.0, accent);
+            }
+        }
+    }
+
+    draw_toast(app, p, pal);
+
+    // Footer hints.
+    let fy = h - 32.0 * fs;
+    p.rect(M, h - 60.0 * fs, w - 2.0 * M, 1.2, 0.0, pal.line);
+    let hints: [(&str, &str); 3] = [
+        (c.label(Button::A), lang.pick("确认绑定", "Bind")),
+        (c.label(Button::B), lang.pick("返回", "Back")),
+        (c.label(Button::Select), lang.pick("切换语言", "Language")),
+    ];
+    let mut x = M;
+    for (key, label) in hints {
+        if key.is_empty() {
+            continue;
+        }
+        let kw = keycap(p, pal, x, fy, key, fs);
+        x += kw + 7.0;
+        let lw = p.text_mid(label, x, fy, 15.0 * fs, Weight::Regular, pal.muted);
+        x += lw + 18.0;
+        if x > w - M - 40.0 {
+            break;
+        }
+    }
 }
 
 fn draw_dl_bar(p: &mut Painter, pal: &Palette, dl: &PanDl, x: f32, y: f32, w: f32, fs: f32) {
