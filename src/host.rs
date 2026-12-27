@@ -47,9 +47,25 @@ impl HostError {
         self.code == "user_cancelled"
     }
 
+    /// The host could not ask the player because this device has no hardware
+    /// overlay (`/dev/gizlet-osd`): older 353V firmware kernels do not expose
+    /// it, and the broker's `store.install` never falls back to the Launcher's
+    /// dialog, so nothing was queued. The player can still install from the
+    /// Launcher's own Store page, which does not use the overlay.
+    pub fn is_overlay_unavailable(&self) -> bool {
+        // Not just "hardware overlay": a real B press answers "cancelled on the
+        // hardware overlay", which would otherwise match too.
+        self.code == "user_cancelled" && self.message.contains("no hardware overlay")
+    }
+
     pub fn is_kids_blocked(&self) -> bool {
         self.code == "kids_mode_blocked"
     }
+}
+
+/// `system.open` target that opens a gizlet's page in the Launcher's Store.
+pub fn store_detail_target(repo: &str) -> String {
+    format!("store/detail/{repo}")
 }
 
 #[derive(Clone, Debug)]
@@ -339,6 +355,10 @@ impl UnixHost {
         Err(HostError::gone())
     }
 
+    pub fn open_store_detail(&mut self, _repo: &str) -> Result<(), HostError> {
+        Err(HostError::gone())
+    }
+
     pub fn take_events(&mut self) -> Vec<(String, Value)> {
         std::mem::take(&mut self.pending_events)
     }
@@ -429,6 +449,21 @@ impl UnixHost {
             message: "no rules path candidates".into(),
             permission: None,
         }))
+    }
+
+    /// `system.open` to the Launcher's Store detail page for `repo`. Ok only when
+    /// the host actually hands off (`exit_to_system`); the caller should then quit.
+    pub fn open_store_detail(&mut self, repo: &str) -> Result<(), HostError> {
+        let v = self.call("system.open", json!({ "target": store_detail_target(repo) }), FAST_TIMEOUT)?;
+        if v["handoff"].as_str() == Some("exit_to_system") {
+            Ok(())
+        } else {
+            Err(HostError {
+                code: "internal".into(),
+                message: format!("unexpected system.open reply: {v}"),
+                permission: None,
+            })
+        }
     }
 }
 
@@ -802,6 +837,9 @@ pub enum HostCmd {
     PollProgress,
     RefreshIndex,
     Install { repos: Vec<String>, batch: bool },
+    /// Hands off to the Launcher's Store detail page for `repo`, where the
+    /// player installs with the Launcher's own confirmation (no overlay needed).
+    OpenStoreDetail { repo: String },
     Launch { id: String, display_name: String },
     DrainEvents,
     /// Stateless loose-rule scan (`rules/asset-rules-manual.json`) for the
@@ -814,6 +852,7 @@ pub enum HostReply {
     Progress { installed: Option<HashMap<String, InstalledApp>>, downloads: Option<Vec<DownloadJob>> },
     IndexRefreshed { volumes_refreshed: usize, indexed_files: usize, snapshot: Box<HostSnapshot> },
     InstallResult { batch: bool, result: Result<InstallOutcome, HostError> },
+    StoreOpened { repo: String, result: Result<(), HostError> },
     LaunchResult { display_name: String, result: Result<LaunchOutcome, HostError> },
     Event(String),
     ManualScan { result: Result<Box<ScanSnapshot>, HostError> },
@@ -943,6 +982,16 @@ impl Backend {
                 let v = h.call("store.install", json!({ "repos": repos }), SLOW_TIMEOUT)?;
                 Ok(InstallOutcome::from_json(&v))
             }
+        }
+    }
+
+    /// Opens the Launcher's Store detail page for `repo` and exits to it. The
+    /// Launcher answers `{"handoff":"exit_to_system"}`; the app is expected to quit.
+    fn open_store_detail(&mut self, repo: &str) -> Result<(), HostError> {
+        match self {
+            Backend::Demo(_) => Ok(()),
+            Backend::Offline(msg) => Err(HostError { code: "offline".into(), message: msg.clone(), permission: None }),
+            Backend::Live(h) => h.open_store_detail(repo),
         }
     }
 
@@ -1081,6 +1130,12 @@ impl HostWorker {
                             break;
                         }
                     }
+                    HostCmd::OpenStoreDetail { repo } => {
+                        let result = backend.open_store_detail(&repo);
+                        if rep_tx.send(HostReply::StoreOpened { repo, result }).is_err() {
+                            break;
+                        }
+                    }
                     HostCmd::Launch { id, display_name } => {
                         let result = backend.launch_app(&id);
                         if rep_tx.send(HostReply::LaunchResult { display_name, result }).is_err() {
@@ -1129,6 +1184,35 @@ impl HostWorker {
 mod tests {
     use super::*;
 
+    #[test]
+    fn overlay_unavailable_is_told_apart_from_a_real_cancel() {
+        let no_overlay = HostError {
+            code: "user_cancelled".into(),
+            message: "there is no hardware overlay here to confirm it on".into(),
+            permission: None,
+        };
+        assert!(no_overlay.is_cancelled());
+        assert!(no_overlay.is_overlay_unavailable());
+
+        let pressed_b = HostError {
+            code: "user_cancelled".into(),
+            message: "cancelled on the hardware overlay".into(),
+            permission: None,
+        };
+        assert!(pressed_b.is_cancelled());
+        assert!(!pressed_b.is_overlay_unavailable());
+
+        let other = HostError { code: "io_error".into(), message: "store.install timed out".into(), permission: None };
+        assert!(!other.is_cancelled());
+        assert!(!other.is_overlay_unavailable());
+    }
+
+    #[test]
+    fn store_detail_target_opens_the_gizlets_page() {
+        assert_eq!(store_detail_target("gizlet.io/idy/stardew-valley"), "store/detail/gizlet.io/idy/stardew-valley");
+        assert_eq!(store_detail_target("github.com/gizlet/openbryo-nv"), "store/detail/github.com/gizlet/openbryo-nv");
+    }
+
     #[cfg(unix)]
     #[test]
     fn unix_host_roundtrips_json_rpc_over_socket_pair() {
@@ -1146,7 +1230,7 @@ mod tests {
             writeln!(server_sock, "{hello}").unwrap();
 
             let mut reader = BufReader::new(server_sock.try_clone().unwrap());
-            for expected_method in ["apps.list", "assets.volumes", "assets.scan", "store.install", "apps.launch"] {
+            for expected_method in ["apps.list", "assets.volumes", "assets.scan", "store.install", "system.open", "apps.launch"] {
                 let mut line = String::new();
                 reader.read_line(&mut line).unwrap();
                 let req: Value = serde_json::from_str(&line).unwrap();
@@ -1189,7 +1273,19 @@ mod tests {
                         continue;
                     }
                     "store.install" => {
-                        json!({ "accepted": true, "queued": ["gizlet.io/idy/nes-contra"], "already_installed": [], "rejected": [] })
+                        // What a 353V without /dev/gizlet-osd answers: the broker cannot show
+                        // the confirmation bar and never falls back to the Launcher's dialog.
+                        writeln!(
+                            server_sock,
+                            "{}",
+                            json!({ "id": id, "ok": false, "error": { "code": "user_cancelled", "message": "there is no hardware overlay here to confirm it on" } })
+                        )
+                        .unwrap();
+                        continue;
+                    }
+                    "system.open" => {
+                        assert_eq!(req["params"]["target"], "store/detail/gizlet.io/idy/nes-contra");
+                        json!({ "handoff": "exit_to_system" })
                     }
                     "apps.launch" => json!({ "handoff": "exit_to_run" }),
                     _ => unreachable!(),
@@ -1218,11 +1314,14 @@ mod tests {
         assert_eq!(scan.results.len(), 1);
         assert_eq!(scan.results[0].matches[0].display_path, "roms/nes/Contra.nes");
 
-        let inst_val =
-            host.call("store.install", json!({ "repos": ["gizlet.io/idy/nes-contra"] }), FAST_TIMEOUT).unwrap();
-        let inst = InstallOutcome::from_json(&inst_val);
-        assert!(inst.accepted);
-        assert_eq!(inst.queued, vec!["gizlet.io/idy/nes-contra"]);
+        let inst_err = host
+            .call("store.install", json!({ "repos": ["gizlet.io/idy/nes-contra"] }), FAST_TIMEOUT)
+            .unwrap_err();
+        assert!(inst_err.is_cancelled());
+        assert!(inst_err.is_overlay_unavailable(), "{inst_err}");
+
+        let opened = host.open_store_detail("gizlet.io/idy/nes-contra").unwrap();
+        assert_eq!(opened, ());
 
         let launch_val = host.call("apps.launch", json!({ "id": "io.gizlet.nes.1943" }), FAST_TIMEOUT).unwrap();
         assert_eq!(launch_val["handoff"], "exit_to_run");

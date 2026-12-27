@@ -1,5 +1,5 @@
 id = "io.gizlet.installer-port-353v"
-version = "0.2.5"
+version = "0.2.6"
 name = "Port Games Installer - Quark Drive & RG353V Edition"
 kind = "app"
 category = "app"
@@ -11,6 +11,7 @@ permissions = [
   "status.read",
   "assets.scan",
   "store.install",
+  "system.open",
 ]
 description = "RG353V edition: scans your TF2 card via Gizlet OS's L1 index for your own Port Games games (6 titles), batch-installs matching Store launchers, and browses/searches/downloads games from a Quark netdisk folder (default tf2) with QR login. Large-font, fully button-operable UI."
 color = "#8B5294"

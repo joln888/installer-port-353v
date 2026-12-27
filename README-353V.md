@@ -1,6 +1,15 @@
 # 移植游戏安装器 - 夸克网盘及353V专属版
 
-基于 [gizlet/installer-port](http://github.com/gizlet/installer-port) 的专属版（v0.2.5，app id `io.gizlet.installer-port-353v`）。
+基于 [gizlet/installer-port](http://github.com/gizlet/installer-port) 的专属版（v0.2.6，app id `io.gizlet.installer-port-353v`）。
+
+## v0.2.6 变更
+
+- **修复：安装时报「there is no hardware overlay here to confirm it on」，壳一个都装不上**。Gizlet OS 的 host 代理在 `store.install` 前必须让玩家在**硬件 overlay** 上确认（屏幕上画 3 个随机方向键 + A 的序列），入口是 `/dev/gizlet-osd`。353V 当前固件内核没有暴露这个节点，overlay 开不出来，代理直接返回 `user_cancelled`，**不回退到 Launcher 的对话框，什么都不装**。
+  - 现在识别这条错误后，自动用 `system.open` 转到 **Launcher 自己的商店详情页**（`store/detail/<repo>`），在那里按 A 安装——Launcher 商店页的确认不依赖 overlay。安装完回到本应用，再装下一款
+  - 商店页一次只能开一个：**批量安装（X）在本机上要一款一款装**，toast 会提示剩余数量
+  - 同一行再按 A 直接走商店页，不再重复请求代理
+  - 新增权限 `system.open`（gizlet.toml），缺失时提示去应用详情开启
+  - 「已取消安装」不再掩盖真实原因：真正按 B 取消才显示「已取消」，其他 `user_cancelled` 显示主机原话
 
 ## v0.2.5 变更
 

@@ -197,6 +197,9 @@ pub struct App {
     pub downloads: Vec<DownloadJob>,
     pub scan: ScanSnapshot,
     pub pending_installs: HashSet<String>,
+    /// The repo whose `store.install` could not be confirmed on this device (no
+    /// hardware overlay); pressing A again opens its Store page in the Launcher.
+    pub store_fallback: Option<String>,
 
     pub rows: Vec<GameRow>,
     pub tab: FilterTab,
@@ -289,6 +292,7 @@ impl App {
             downloads: Vec::new(),
             scan: ScanSnapshot::default(),
             pending_installs: HashSet::new(),
+            store_fallback: None,
             rows: Vec::new(),
             tab: FilterTab::All,
             selected: [0; TABS],
@@ -800,6 +804,22 @@ impl App {
             .collect()
     }
 
+    /// Repos to hand off to the Store one at a time after the host reported no
+    /// hardware overlay. A single install is the selected row's repo; a batch is
+    /// every still-installable repo, in list order.
+    fn installable_repos_for_fallback(&self, batch: bool) -> Vec<String> {
+        if batch {
+            return self.installable_repos();
+        }
+        let visible = self.visible_rows();
+        let idx = self.selected[self.tab.index()];
+        visible
+            .get(idx)
+            .filter(|r| matches!(r.state, RowState::Installable { .. }) && !r.game.repo.is_empty())
+            .map(|r| vec![r.game.repo.clone()])
+            .unwrap_or_default()
+    }
+
     /// True when the selected row on the current tab is a not-found row (X opens manual match).
     pub fn selected_row_is_not_found(&self) -> bool {
         let visible = self.visible_rows();
@@ -1227,9 +1247,55 @@ impl App {
                         let kind = if !out.queued.is_empty() { ToastKind::Success } else { ToastKind::Warn };
                         self.toast(msg, kind);
                     }
+                    Err(err) if err.is_overlay_unavailable() => {
+                        // This device has no /dev/gizlet-osd, so the host cannot ask the
+                        // player and nothing was queued. The Launcher's own Store page
+                        // confirms without the overlay: hand off there instead. Only one
+                        // page can be open at a time, so a batch asks for one at a time.
+                        let repos: Vec<String> = self.installable_repos_for_fallback(batch);
+                        if let Some(repo) = repos.first().cloned() {
+                            let name = self
+                                .rows
+                                .iter()
+                                .find(|r| r.game.repo == repo)
+                                .map(|r| r.game.display_name(lang).to_string())
+                                .unwrap_or_else(|| repo.clone());
+                            let extra = if repos.len() > 1 {
+                                match lang {
+                                    Lang::Zh => format!("（共 {} 款需逐个安装）", repos.len()),
+                                    Lang::En => format!(" ({} to install one by one)", repos.len()),
+                                }
+                            } else {
+                                String::new()
+                            };
+                            let msg = match lang {
+                                Lang::Zh => format!(
+                                    "本机无系统确认层，无法直接安装。转到商店页面安装《{name}》，装完后回到本应用继续{extra}"
+                                ),
+                                Lang::En => format!(
+                                    "No system confirmation layer on this device. Opening the Store page for {name}; come back here after it installs{extra}"
+                                ),
+                            };
+                            self.toast(msg, ToastKind::Warn);
+                            self.open_store_for(repo);
+                        } else {
+                            self.handle_host_error(err);
+                        }
+                    }
                     Err(err) => self.handle_host_error(err),
                 }
             }
+            HostReply::StoreOpened { repo, result } => match result {
+                Ok(()) => {
+                    self.quit = true;
+                }
+                Err(err) => {
+                    if self.store_fallback.as_deref() == Some(repo.as_str()) {
+                        self.store_fallback = None;
+                    }
+                    self.handle_host_error(err);
+                }
+            },
             HostReply::LaunchResult { display_name, result } => match result {
                 Ok(LaunchOutcome::ExitToRun) => {
                     self.quit = true;
@@ -1300,7 +1366,18 @@ impl App {
     fn handle_host_error(&mut self, err: HostError) {
         let lang = self.lang;
         if err.is_cancelled() {
-            self.toast(lang.pick("已取消安装", "Install cancelled").into(), ToastKind::Info);
+            // The broker answers user_cancelled both when the player pressed B on the
+            // confirmation bar and when it could not ask at all. Only the first is a
+            // real cancel; otherwise show why, or the player sees a mystery "cancelled".
+            let declined = err.message.contains("declined") || err.message.contains("cancelled on the hardware overlay");            let msg = if declined {
+                lang.pick("已取消安装", "Install cancelled").into()
+            } else {
+                match lang {
+                    Lang::Zh => format!("安装未进行：{}", err.message),
+                    Lang::En => format!("Nothing was installed: {}", err.message),
+                }
+            };
+            self.toast(msg, ToastKind::Warn);
             return;
         }
         if err.is_kids_blocked() {
@@ -1353,6 +1430,28 @@ impl App {
         }
         self.busy = Some(BusyKind::RefreshingIndex);
         self.worker.send(HostCmd::RefreshIndex);
+    }
+
+    /// Hands off to the Launcher's Store page for `repo`. Needs `system.open`;
+    /// without it the player is told to grant it, since no other path installs on
+    /// a device that has no confirmation overlay.
+    fn open_store_for(&mut self, repo: String) {
+        if self.busy.is_some() {
+            return;
+        }
+        if !self.is_demo && !self.hello.can("system.open") {
+            self.missing_permissions.insert("system.open".into());
+            self.toast(
+                self.lang
+                    .pick("缺少 system.open 权限，无法转到商店页面；请在应用详情中开启", "Enable system.open in App Details to open the Store page")
+                    .into(),
+                ToastKind::Warn,
+            );
+            return;
+        }
+        self.busy = Some(BusyKind::Installing);
+        self.store_fallback = Some(repo.clone());
+        self.worker.send(HostCmd::OpenStoreDetail { repo });
     }
 
     fn trigger_batch_install(&mut self) {
@@ -1408,6 +1507,12 @@ impl App {
                             .into(),
                         ToastKind::Warn,
                     );
+                    return;
+                }
+                // A previous attempt on this device found no hardware overlay; go straight
+                // to the Store page instead of asking the host again (it will refuse the same way).
+                if self.store_fallback.as_deref() == Some(row.game.repo.as_str()) {
+                    self.open_store_for(row.game.repo.clone());
                     return;
                 }
                 self.busy = Some(BusyKind::Installing);
