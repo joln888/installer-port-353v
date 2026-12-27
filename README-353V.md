@@ -1,8 +1,13 @@
 # 移植游戏安装器 - 夸克网盘及353V专属版
 
-基于 [gizlet/installer-port](http://github.com/gizlet/installer-port) 的专属版（v0.2.2，app id `io.gizlet.installer-port-353v`）。
+基于 [gizlet/installer-port](http://github.com/gizlet/installer-port) 的专属版（v0.2.3，app id `io.gizlet.installer-port-353v`）。
 
-## v0.2.2 变更
+## v0.2.3 变更
+
+- **Store 分类改为 `utility`**：官方 manifest 枚举（category="app"）只允许 media/reading/productivity/learning/utility/developer/launcher——v0.2.2 尝试的 `tools` 不在枚举内导致 Store 发布 422。`utility` 合法且不命中 installer 隐藏规则，主屏（My Pocket）正常显示
+- **游戏文件放置说明**：port 游戏放**游戏卡（TF2）的 `roms/ports/<游戏目录>/`**（注意 TF1 是系统应用卡），目录名和特征文件须匹配收录规则（如 `Stardew Valley/Stardew Valley.exe`），放好按 Y 刷新索引
+
+## v0.2.2 变更（未发布，subcategories 校验失败）
 
 - **Store 分类调整**：`subcategories` 由 `installer` 改为 `tools`——不再命中「Store 安装器」隐藏规则，主屏（My Pocket）应正常显示
 - **下载/配置目录修复（v0.2.1 起）**：设备端配置与下载均落 `GIZLET_SAVE_DIR`（launcher 注入的 app 私有数据目录），不再出现「创建下载目录失败」
