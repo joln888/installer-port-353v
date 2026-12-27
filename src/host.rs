@@ -1273,12 +1273,19 @@ mod tests {
         let (client_sock, mut server_sock) = UnixStream::pair().unwrap();
 
         let server = std::thread::spawn(move || {
+            // Derived from CORE_PERMISSIONS so that adding a required permission
+            // cannot leave this fixture silently granting the old set.
+            let granted: Vec<&str> = CORE_PERMISSIONS
+                .iter()
+                .copied()
+                .chain(std::iter::once("status.read"))
+                .collect();
             let hello = json!({
                 "type": "hello",
                 "version": 1,
                 "mode": "app",
                 "kids_mode": false,
-                "capabilities": ["apps.read", "apps.launch", "status.read", "assets.scan", "store.install"],
+                "capabilities": granted,
                 "profile": { "id": "default", "name": "Test", "language": "zh-CN", "theme": "dark", "swap_ab": true }
             });
             writeln!(server_sock, "{hello}").unwrap();

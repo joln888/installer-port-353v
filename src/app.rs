@@ -146,11 +146,28 @@ pub struct Toast {
     pub until: f64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BusyKind {
     Loading,
     RefreshingIndex,
     Installing,
+}
+
+/// Banner text for a busy state. Single source for `active_banner`, which shows
+/// `Installing` ahead of the standing warnings.
+pub fn busy_banner_text(busy: BusyKind, lang: Lang) -> &'static str {
+    match busy {
+        BusyKind::Loading => lang.pick("正在扫描本地存储卷 L1 索引…", "Scanning local L1 storage indexes…"),
+        BusyKind::RefreshingIndex => {
+            lang.pick("正在刷新存储卷 L1 文件索引，请稍候…", "Refreshing volume L1 file index…")
+        }
+        // The confirmation bar draws three directions: they must be entered
+        // before A, and pressing A straight away locks the app until restart.
+        BusyKind::Installing => lang.pick(
+            "请在确认条上先按画出的 3 个方向键，再按 A（直接按 A 会被锁定）",
+            "On the confirmation bar, press the 3 directions shown first, then A",
+        ),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -868,6 +885,15 @@ impl App {
                     .to_string(),
             });
         }
+        // The "press the 3 directions first" hint must be on screen while the bar
+        // is up: a standing warning (missing permission) would otherwise hide it
+        // for the whole confirmation, which is exactly when it is needed.
+        // The "press the 3 directions first" hint must be on screen while the bar
+        // is up: a standing warning (missing permission) would otherwise hide it
+        // for the whole confirmation, which is exactly when it is needed.
+        if matches!(self.busy, Some(BusyKind::Installing)) {
+            return Some(Banner { kind: BannerKind::Busy, text: busy_banner_text(BusyKind::Installing, lang).to_string() });
+        }
         if !self.missing_permissions.is_empty() {
             let list: Vec<&str> = self.missing_permissions.iter().map(String::as_str).collect();
             let joined = list.join(", ");
@@ -880,17 +906,7 @@ impl App {
             });
         }
         if let Some(busy) = &self.busy {
-            let text = match busy {
-                BusyKind::Loading => lang.pick("正在扫描本地存储卷 L1 索引…", "Scanning local L1 storage indexes…"),
-                BusyKind::RefreshingIndex => {
-                    lang.pick("正在刷新存储卷 L1 文件索引，请稍候…", "Refreshing volume L1 file index…")
-                }
-                BusyKind::Installing => lang.pick(
-                    "请在确认条上先按画出的 3 个方向键，再按 A（直接按 A 会被锁定）",
-                    "On the confirmation bar, press the 3 directions shown first, then A",
-                ),
-            };
-            return Some(Banner { kind: BannerKind::Busy, text: text.to_string() });
+            return Some(Banner { kind: BannerKind::Busy, text: busy_banner_text(*busy, lang).to_string() });
         }
         if let Some(err) = &self.host_error {
             return Some(Banner {
@@ -1740,6 +1756,21 @@ mod tests {
                 SlotSpec { asset: "bios".into(), kind: "file".into() },
             ],
         }
+    }
+
+    #[test]
+    fn installing_banner_says_how_to_answer_the_bar() {
+        // On a device that has not granted system.open the missing-permission
+        // warning is standing; the hint must not wait behind it.
+        let zh = busy_banner_text(BusyKind::Installing, Lang::Zh);
+        let en = busy_banner_text(BusyKind::Installing, Lang::En);
+        assert!(zh.contains("3 个方向") && zh.contains("再按 A"), "{zh}");
+        assert!(en.contains("3 directions") && en.contains("then A"), "{en}");
+        // Directions come first, A last, in that order in the sentence.
+        assert!(zh.find("方向").unwrap() < zh.find("再按 A").unwrap());
+        // The other busy states keep their progress wording.
+        assert!(busy_banner_text(BusyKind::Loading, Lang::Zh).contains("扫描"));
+        assert!(busy_banner_text(BusyKind::RefreshingIndex, Lang::Zh).contains("刷新"));
     }
 
     #[test]
