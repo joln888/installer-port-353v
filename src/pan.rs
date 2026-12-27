@@ -34,11 +34,17 @@ pub fn config_path() -> PathBuf {
     if let Ok(p) = std::env::var("INSTALLER_PAN_CONFIG") {
         return PathBuf::from(p);
     }
-    // Prefer the directory of the executable, but only if it is writable:
-    // on Gizlet OS apps are installed under /media/tf1 which is mounted
-    // read-only, so the exe directory probe fails there and we fall back to
-    // the process CWD, which the launcher points at the app's writable
-    // profile data directory (profiles/<id>/apps/<app-id>/).
+    // Gizlet OS: the launcher points GIZLET_SAVE_DIR at the app's private
+    // per-profile data directory (writable). Prefer it when set.
+    if let Ok(dir) = std::env::var("GIZLET_SAVE_DIR") {
+        if !dir.trim().is_empty() {
+            return PathBuf::from(dir).join("quark.json");
+        }
+    }
+    // Otherwise prefer the directory of the executable, but only if it is
+    // writable: on Gizlet OS apps are installed under /media/tf1 which is
+    // mounted read-only, so the exe directory probe fails there and we fall
+    // back to the process CWD.
     if let Ok(exe) = std::env::current_exe() {
         if let Some(d) = exe.parent() {
             if dir_writable(d) {
@@ -105,6 +111,15 @@ impl PanConfig {
                     if !s.trim().is_empty() {
                         cfg.download_dir = PathBuf::from(s.trim());
                     }
+                }
+            }
+        }
+        // Anchor a relative download dir under GIZLET_SAVE_DIR (Gizlet OS's
+        // writable per-app data dir); absolute paths are kept as configured.
+        if cfg.download_dir.is_relative() {
+            if let Ok(dir) = std::env::var("GIZLET_SAVE_DIR") {
+                if !dir.trim().is_empty() {
+                    cfg.download_dir = PathBuf::from(dir.trim()).join(&cfg.download_dir);
                 }
             }
         }
