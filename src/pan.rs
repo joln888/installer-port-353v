@@ -34,10 +34,36 @@ pub fn config_path() -> PathBuf {
     if let Ok(p) = std::env::var("INSTALLER_PAN_CONFIG") {
         return PathBuf::from(p);
     }
-    std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("quark.json"))).unwrap_or_else(|| PathBuf::from("quark.json"))
+    // Prefer the directory of the executable, but only if it is writable:
+    // on Gizlet OS apps are installed under /media/tf1 which is mounted
+    // read-only, so the exe directory probe fails there and we fall back to
+    // the process CWD, which the launcher points at the app's writable
+    // profile data directory (profiles/<id>/apps/<app-id>/).
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(d) = exe.parent() {
+            if dir_writable(d) {
+                return d.join("quark.json");
+            }
+        }
+    }
+    std::env::current_dir()
+        .map(|d| d.join("quark.json"))
+        .unwrap_or_else(|_| PathBuf::from("quark.json"))
 }
 
-#[derive(Clone, Debug, Default)]
+/// Cheap writability probe: try to create+append a probe file in `dir`.
+fn dir_writable(dir: &std::path::Path) -> bool {
+    let probe = dir.join(".write-probe");
+    match std::fs::OpenOptions::new().create(true).append(true).open(&probe) {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PanEntry {
     pub fid: String,
     pub name: String,

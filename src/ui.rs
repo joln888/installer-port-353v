@@ -538,7 +538,11 @@ fn draw_game_row(
     now: f64,
     fs: f32,
 ) {
-    let is_dimmed = matches!(row.state, RowState::NotFound { .. });
+    let is_dimmed = match &row.state {
+        RowState::NotFound { pan_hit: Some(_), .. } => false,
+        RowState::NotFound { .. } => true,
+        _ => false,
+    };
 
     let (bar_color, badge_bg, badge_border, badge_fg, badge_text, detail_text, detail_color, action_pill) = match &row
         .state
@@ -619,29 +623,51 @@ fn draw_game_row(
                 None,
             )
         }
-        RowState::NotFound { missing_slots, found_preview } => {
-            let detail = if let Some(preview) = found_preview {
-                let missing = missing_slots.join(", ");
-                match lang {
-                    Lang::Zh => format!("缺少 {missing} · 已找到 {preview}"),
-                    Lang::En => format!("Missing {missing} · Found {preview}"),
-                }
+        RowState::NotFound { missing_slots, found_preview, pan_hit } => {
+            if let Some(entry) = pan_hit {
+                let detail = match lang {
+                    Lang::Zh => format!("夸克网盘 · {} · {}", entry.name, human_size(entry.size)),
+                    Lang::En => format!("Quark Drive · {} · {}", entry.name, human_size(entry.size)),
+                };
+                let act = Some((
+                    pal.amber_soft,
+                    pal.amber_fg,
+                    format!("{} {}", c.label(Button::A), lang.pick("网盘下载", "Download")),
+                ));
+                (
+                    pal.amber,
+                    pal.amber_soft,
+                    alpha(pal.amber, 0.7),
+                    pal.amber_fg,
+                    lang.pick("网盘可下载", "On Drive").to_string(),
+                    detail,
+                    pal.amber_fg,
+                    act,
+                )
             } else {
-                lang.pick("未在已索引存储卷中找到匹配文件", "No matching local files found on indexed volumes")
-                    .to_string()
-            };
-            let act =
-                Some((pal.slate_soft, pal.faint, format!("{} {}", c.label(Button::A), lang.pick("不可用", "N/A"))));
-            (
-                pal.slate,
-                pal.slate_soft,
-                alpha(pal.slate, 0.45),
-                pal.muted,
-                lang.pick("未找到", "Not Found").to_string(),
-                detail,
-                pal.faint,
-                act,
-            )
+                let detail = if let Some(preview) = found_preview {
+                    let missing = missing_slots.join(", ");
+                    match lang {
+                        Lang::Zh => format!("缺少 {missing} · 已找到 {preview}"),
+                        Lang::En => format!("Missing {missing} · Found {preview}"),
+                    }
+                } else {
+                    lang.pick("未在已索引存储卷中找到匹配文件", "No matching local files found on indexed volumes")
+                        .to_string()
+                };
+                let act =
+                    Some((pal.slate_soft, pal.faint, format!("{} {}", c.label(Button::A), lang.pick("不可用", "N/A"))));
+                (
+                    pal.slate,
+                    pal.slate_soft,
+                    alpha(pal.slate, 0.45),
+                    pal.muted,
+                    lang.pick("未找到", "Not Found").to_string(),
+                    detail,
+                    pal.faint,
+                    act,
+                )
+            }
         }
     };
 

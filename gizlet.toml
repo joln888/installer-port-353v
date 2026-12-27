@@ -1,5 +1,5 @@
 id = "io.gizlet.installer-port-353v"
-version = "0.2.0"
+version = "0.2.1"
 name = "Port Games Installer - Quark Drive & RG353V Edition"
 kind = "app"
 category = "app"
@@ -52,8 +52,8 @@ actions = { zh-CN = "上下浏览游戏列表", zh-TW = "上下瀏覽遊戲列�
 
 [[controls]]
 button = "a"
-action = "Install matched game or launch installed game"
-actions = { zh-CN = "安装匹配游戏或启动已安装游戏", zh-TW = "安裝匹配遊戲或啟動已安裝遊戲", ja = "一致したゲームをインストール／起動" }
+action = "Install/launch matched game, or download it from the Quark drive when found there"
+actions = { zh-CN = "安装匹配游戏、启动已安装游戏，或下载夸克网盘中找到的该游戏", zh-TW = "安裝匹配遊戲、啟動已安裝遊戲，或下載夸克網盤中找到的該遊戲", ja = "一致したゲームをインストール／起動、または夸克ネットディスクからダウンロード" }
 
 [[controls]]
 button = "x"

@@ -1,6 +1,11 @@
 # 移植游戏安装器 - 夸克网盘及353V专属版
 
-基于 [gizlet/installer-port](http://github.com/gizlet/installer-port) 的专属版（v0.2.0，app id `io.gizlet.installer-port-353v`）。
+基于 [gizlet/installer-port](http://github.com/gizlet/installer-port) 的专属版（v0.2.1，app id `io.gizlet.installer-port-353v`）。
+
+## v0.2.1 变更
+
+- **修复设备端「登录成功但保存失败」**：设备上 app 装在只读卷（`/media/tf1` exfat ro），旧版把 `quark.json` 写 exe 旁必然失败。新版先探测 exe 目录可写，只读时自动落到进程工作目录（Gizlet 启动器指向 app 的 profile 数据目录 `profiles/<id>/apps/<app-id>/`，可写）
+- **索引环节关联夸克网盘**：主界面扫描后，本地未找到的收录游戏会在已登录的夸克网盘自动搜索一次；网盘有资源的行显示「网盘可下载」徽标（文件名+大小），按 A 直接下载。登录成功后会自动重新探测
 
 ## 新增能力
 
@@ -9,9 +14,9 @@
 - **目录浏览**：登录后自动定位网盘 `/tf2` 目录（可配），L2/R2 翻页，面包屑可点击跳级，B 逐级返回
 - **搜索**：X 打开内置键盘（纯按键 d-pad 移动 + A 输入 / Y 退格），搜索整个网盘
 - **下载**：A 对文件直接下载（64KB 分块流式 + 进度条 + 可取消），完成后回主界面按 Y 刷新索引即可安装
-- **下载目录**：默认 `pan-downloads/`（exe 旁），可配
+- 下载目录：默认 `pan-downloads/`（设备端在 app profile 数据目录下；内部存储仅约 398M 可用，大文件下载完建议经 USB 拷到游戏卡），可配
 
-配置文件 `quark.json`（exe 旁，或 `INSTALLER_PAN_CONFIG` 环境变量指定路径）：
+配置文件 `quark.json`（优先 exe 旁（需可写），只读时落进程工作目录；或 `INSTALLER_PAN_CONFIG` 环境变量指定路径）：
 ```json
 { "cookies": {}, "root_dir": "tf2", "download_dir": "pan-downloads" }
 ```
@@ -28,7 +33,7 @@
 
 | 键 | 主界面 | 网盘界面 | 键盘 |
 |---|---|---|---|
-| A | 安装 / 启动 | 打开目录 / 下载 | 输入 |
+| A | 安装 / 启动 / 网盘下载 | 打开目录 / 下载 | 输入 |
 | X | 批量安装 | 搜索（开键盘） | 提交搜索 |
 | Y | 刷新 L1 索引 | 退格 | 退格 |
 | B | 退出 | 返回上级 / 关二维码 | 关闭 |
@@ -73,7 +78,7 @@ cargo build
 - `zig-ar` / `llvm-ar` / `llvm-ranlib` / `ranlib`（`scripts/shims/`）：cmake 在 Clang 分支只认 llvm-ar 命名
 - `stat_compat`：zig 的 mingw 头文件把 `stat()` 重定向到 `stat64i32` 符号（rust 自带 mingw CRT 没有）。**在 `src/stat_compat.rs` 用 Rust + std::fs::metadata 实现**（主 crate 目标文件排在链接最前，任何库之后都能解析到；严格按 zig 头文件的 48 字节 `struct stat` 布局填充）。早期用 .o 注入链接的方案因 rustc 把附加库排在 rlib 之前被否决
 
-测试：`cargo test` → 13 passed。
+测试：`cargo test` → 14 passed。
 
 ## 打包 .gzl（Gizlet OS 设备端）
 

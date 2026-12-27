@@ -88,7 +88,7 @@ pub enum RowState {
     Installable { loc: MatchSummary },
     Installing { percent: Option<u8>, stage: Option<String>, loc: Option<MatchSummary> },
     Installed { playability: Playability, loc: Option<MatchSummary> },
-    NotFound { missing_slots: Vec<String>, found_preview: Option<String> },
+    NotFound { missing_slots: Vec<String>, found_preview: Option<String>, pan_hit: Option<crate::pan::PanEntry> },
 }
 
 impl RowState {
@@ -197,6 +197,13 @@ pub struct App {
     pub pan_logged_in: bool,
     pub pan_cfg_root: String,
     pub pan_cfg_dir: String,
+    /// Probe results for missing catalog games: game.id -> Some(file) found on
+    /// the Quark drive, None = searched but nothing usable. Absent = not probed yet.
+    pub pan_hits: HashMap<String, Option<crate::pan::PanEntry>>,
+    /// In-flight probe searches: query -> game.id.
+    pub pan_probe_qs: HashMap<String, String>,
+    /// Game ids with a probe search currently queued/running.
+    pub pan_probing: HashSet<String>,
     pub pan_path: Vec<crate::pan::PathSeg>,
     pub pan_items: Vec<crate::pan::PanEntry>,
     pub pan_selected: usize,
@@ -274,6 +281,9 @@ impl App {
             pan_logged_in: false,
             pan_cfg_root: String::new(),
             pan_cfg_dir: String::new(),
+            pan_hits: HashMap::new(),
+            pan_probe_qs: HashMap::new(),
+            pan_probing: HashSet::new(),
             pan_path: Vec::new(),
             pan_items: Vec::new(),
             pan_selected: 0,
@@ -575,6 +585,11 @@ impl App {
                 if ok {
                     self.pan_logged_in = true;
                     self.pan_refresh();
+                    // Now that the drive session exists, re-probe missing games.
+                    self.pan_hits.clear();
+                    self.pan_probe_qs.clear();
+                    self.pan_probing.clear();
+                    self.probe_missing_games();
                 }
             }
             PanReply::Entries { path, items, total: _, error } => {
@@ -597,6 +612,15 @@ impl App {
             }
             PanReply::SearchDone { q, items, total: _, error } => {
                 self.pan_busy = None;
+                // Probe search for a missing catalog game (auto-triggered):
+                // record the hit silently and keep the pan screen untouched.
+                if let Some(game_id) = self.pan_probe_qs.remove(&q) {
+                    self.pan_probing.remove(&game_id);
+                    let hit = if error.is_some() { None } else { items.into_iter().find(|e| !e.is_dir) };
+                    self.pan_hits.insert(game_id, hit);
+                    self.recompute_rows();
+                    return;
+                }
                 match error {
                     Some(e) => self.toast(e, ToastKind::Error),
                     None => {
@@ -652,6 +676,7 @@ impl App {
         }
         self.prune_pending_installs();
         self.recompute_rows();
+        self.probe_missing_games();
     }
 
     fn prune_pending_installs(&mut self) {
@@ -665,6 +690,31 @@ impl App {
         });
     }
 
+    /// For every catalog game still NotFound locally, search the (logged-in)
+    /// Quark drive once for a matching file so the row can offer a download.
+    fn probe_missing_games(&mut self) {
+        if !self.pan_logged_in {
+            return;
+        }
+        let lang = self.lang;
+        for row in &self.rows {
+            let RowState::NotFound { pan_hit: None, .. } = row.state else {
+                continue;
+            };
+            let id = row.game.id.clone();
+            if self.pan_hits.contains_key(&id) || self.pan_probing.contains(&id) {
+                continue;
+            }
+            let q = row.game.display_name(lang).trim().to_string();
+            if q.is_empty() {
+                continue;
+            }
+            self.pan_probing.insert(id.clone());
+            self.pan_probe_qs.insert(q.clone(), id);
+            self.pan.send(PanCmd::Search { q });
+        }
+    }
+
     pub fn recompute_rows(&mut self) {
         let mut rows = compute_game_rows(
             &self.catalog.games,
@@ -672,14 +722,14 @@ impl App {
             &self.downloads,
             &self.pending_installs,
             &self.scan,
+            &self.pan_hits,
         );
         rows.sort_by_key(|r| (r.state.sort_rank(), r.original_index));
         self.rows = rows;
         self.clamp_selections();
     }
 
-    fn clamp_selections(&mut self) {
-        for i in 0..TABS {
+    fn clamp_selections(&mut self) {        for i in 0..TABS {
             let count = self.count_for_tab(FilterTab::from_index(i));
             if count == 0 {
                 self.selected[i] = 0;
@@ -1175,12 +1225,41 @@ impl App {
                     ToastKind::Info,
                 );
             }
-            RowState::NotFound { .. } => {
+            RowState::NotFound { pan_hit: Some(entry), .. } => {
+                if !self.pan_logged_in {
+                    self.toast(self.lang.pick("尚未登录夸克网盘", "Not logged in to Quark Drive").into(), ToastKind::Warn);
+                    return;
+                }
+                if self.pan_downloads.iter().any(|d| d.fid == entry.fid && !d.finished) {
+                    self.toast(self.lang.pick("该文件已在下载队列中", "Already in the download queue").into(), ToastKind::Info);
+                    return;
+                }
+                let name = entry.name.clone();
+                self.pan_downloads.push(PanDl {
+                    fid: entry.fid.clone(),
+                    name: name.clone(),
+                    done: 0,
+                    total: entry.size,
+                    finished: false,
+                    ok: false,
+                });
+                self.pan.send(PanCmd::Download { fid: entry.fid, name, size: entry.size });
+                self.toast(
+                    format!(
+                        "{}：{} → {}",
+                        self.lang.pick("从网盘下载", "Downloading from drive"),
+                        entry.name,
+                        if self.pan_cfg_dir.is_empty() { "pan-downloads".into() } else { self.pan_cfg_dir.clone() }
+                    ),
+                    ToastKind::Info,
+                );
+            }
+            RowState::NotFound { pan_hit: None, .. } => {
                 self.toast(
                     self.lang
                         .pick(
-                            "未找到本地匹配文件，放入文件后按 Y 刷新索引",
-                            "No matching local files; add files and press Y",
+                            "本地与夸克网盘均未找到该游戏资源",
+                            "Found neither locally nor on the Quark drive",
                         )
                         .into(),
                     ToastKind::Info,
@@ -1197,6 +1276,7 @@ pub fn compute_game_rows(
     downloads: &[DownloadJob],
     pending_installs: &HashSet<String>,
     scan: &ScanSnapshot,
+    pan_hits: &HashMap<String, Option<crate::pan::PanEntry>>,
 ) -> Vec<GameRow> {
     let mut rows = Vec::with_capacity(games.len());
 
@@ -1263,7 +1343,8 @@ pub fn compute_game_rows(
         } else if let Some(loc) = loc {
             RowState::Installable { loc }
         } else {
-            RowState::NotFound { missing_slots, found_preview }
+            let pan_hit = pan_hits.get(&game.id).cloned().flatten();
+            RowState::NotFound { missing_slots, found_preview, pan_hit }
         };
 
         rows.push(GameRow { game: game.clone(), state, original_index });
@@ -1310,9 +1391,9 @@ mod tests {
                 }],
             }],
         };
-        let rows = compute_game_rows(std::slice::from_ref(&game), &HashMap::new(), &[], &HashSet::new(), &partial_scan);
+        let rows = compute_game_rows(std::slice::from_ref(&game), &HashMap::new(), &[], &HashSet::new(), &partial_scan, &HashMap::new());
         match &rows[0].state {
-            RowState::NotFound { missing_slots, found_preview } => {
+            RowState::NotFound { missing_slots, found_preview, .. } => {
                 assert_eq!(missing_slots, &vec!["bios".to_string()]);
                 assert!(found_preview.as_deref().unwrap().contains("alienfnt.zip"));
             }
@@ -1332,7 +1413,7 @@ mod tests {
                 zip_entry: None,
             }],
         });
-        let rows = compute_game_rows(&[game], &HashMap::new(), &[], &HashSet::new(), &full_scan);
+        let rows = compute_game_rows(&[game], &HashMap::new(), &[], &HashSet::new(), &full_scan, &HashMap::new());
         match &rows[0].state {
             RowState::Installable { loc } => {
                 assert_eq!(loc.volume_label, "EASYROMS");
@@ -1341,6 +1422,34 @@ mod tests {
             }
             other => panic!("expected Installable, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn pan_hit_surfaces_on_notfound_rows() {
+        let game = sample_multi_slot_game();
+        let hit = crate::pan::PanEntry {
+            fid: "q1".into(),
+            name: "alien-front.zip".into(),
+            is_dir: false,
+            size: 734_003_200,
+            updated: 0,
+        };
+        let mut hits = HashMap::new();
+        hits.insert(game.id.clone(), Some(hit));
+        let rows = compute_game_rows(&[game], &HashMap::new(), &[], &HashSet::new(), &ScanSnapshot::default(), &hits);
+        match &rows[0].state {
+            RowState::NotFound { pan_hit: Some(e), .. } => {
+                assert_eq!(e.name, "alien-front.zip");
+                assert_eq!(e.size, 734_003_200);
+            }
+            other => panic!("expected NotFound with pan_hit, got {other:?}"),
+        }
+        // Searched but nothing on the drive -> pan_hit stays None.
+        let mut none = HashMap::new();
+        none.insert("io.gizlet.naomi.alien-front".to_string(), None);
+        let game = sample_multi_slot_game();
+        let rows = compute_game_rows(&[game], &HashMap::new(), &[], &HashSet::new(), &ScanSnapshot::default(), &none);
+        assert!(matches!(&rows[0].state, RowState::NotFound { pan_hit: None, .. }));
     }
 
     #[test]
@@ -1362,6 +1471,7 @@ mod tests {
             &[dl],
             &HashSet::new(),
             &ScanSnapshot::default(),
+            &HashMap::new(),
         );
         assert!(matches!(rows[0].state, RowState::Installing { percent: Some(50), .. }));
 
@@ -1376,7 +1486,7 @@ mod tests {
                 version: "1.0.0".into(),
             },
         );
-        let rows = compute_game_rows(&[game], &installed, &[], &HashSet::new(), &ScanSnapshot::default());
+        let rows = compute_game_rows(&[game], &installed, &[], &HashSet::new(), &ScanSnapshot::default(), &HashMap::new());
         assert!(matches!(rows[0].state, RowState::Installed { playability: Playability::Missing, .. }));
     }
 }

@@ -9,3 +9,5 @@ pan-downloads/
 scripts/*.exe
 scripts/*.a
 scripts/*.o
+device-runtime/
+scripts/zig-cc-calls.log
