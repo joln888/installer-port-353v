@@ -1,6 +1,11 @@
 # 移植游戏安装器 - 夸克网盘及353V专属版
 
-基于 [gizlet/installer-port](http://github.com/gizlet/installer-port) 的专属版（v0.2.1，app id `io.gizlet.installer-port-353v`）。
+基于 [gizlet/installer-port](http://github.com/gizlet/installer-port) 的专属版（v0.2.2，app id `io.gizlet.installer-port-353v`）。
+
+## v0.2.2 变更
+
+- **Store 分类调整**：`subcategories` 由 `installer` 改为 `tools`——不再命中「Store 安装器」隐藏规则，主屏（My Pocket）应正常显示
+- **下载/配置目录修复（v0.2.1 起）**：设备端配置与下载均落 `GIZLET_SAVE_DIR`（launcher 注入的 app 私有数据目录），不再出现「创建下载目录失败」
 
 ## v0.2.1 变更
 

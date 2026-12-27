@@ -1,9 +1,9 @@
 id = "io.gizlet.installer-port-353v"
-version = "0.2.1"
+version = "0.2.2"
 name = "Port Games Installer - Quark Drive & RG353V Edition"
 kind = "app"
 category = "app"
-subcategories = ["installer"]
+subcategories = ["tools"]
 platform = "native"
 permissions = [
   "apps.read",
