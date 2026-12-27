@@ -704,7 +704,15 @@ impl App {
     }
 
     pub fn toast(&mut self, text: String, kind: ToastKind) {
-        self.toast = Some(Toast { text, kind, until: self.now + 4.0 });
+        // Long messages are instructions the player has to read and act on
+        // ("restart, then press the 3 directions first"), so give them time.
+        let chars = text.chars().count() as f64;
+        let secs = (4.0 + chars / 12.0).clamp(4.0, 11.0);
+        self.toast = Some(Toast { text, kind, until: self.now + secs });
+    }
+
+    pub fn toast_seconds(text: &str) -> f64 {
+        (4.0 + text.chars().count() as f64 / 12.0).clamp(4.0, 11.0)
     }
 
     pub fn apply_snapshot(&mut self, snap: HostSnapshot) {
@@ -877,9 +885,10 @@ impl App {
                 BusyKind::RefreshingIndex => {
                     lang.pick("正在刷新存储卷 L1 文件索引，请稍候…", "Refreshing volume L1 file index…")
                 }
-                BusyKind::Installing => {
-                    lang.pick("正在请求商店安装，请在系统确认框中确认…", "Waiting for Store install confirmation…")
-                }
+                BusyKind::Installing => lang.pick(
+                    "请在确认条上先按画出的 3 个方向键，再按 A（直接按 A 会被锁定）",
+                    "On the confirmation bar, press the 3 directions shown first, then A",
+                ),
             };
             return Some(Banner { kind: BannerKind::Busy, text: text.to_string() });
         }
@@ -1369,7 +1378,8 @@ impl App {
             // The broker answers user_cancelled both when the player pressed B on the
             // confirmation bar and when it could not ask at all. Only the first is a
             // real cancel; otherwise show why, or the player sees a mystery "cancelled".
-            let declined = err.message.contains("declined") || err.message.contains("cancelled on the hardware overlay");            let msg = if declined {
+            let declined = err.message.contains("declined") || err.message.contains("cancelled on the hardware overlay");
+            let msg = if declined {
                 lang.pick("已取消安装", "Install cancelled").into()
             } else {
                 match lang {
@@ -1384,6 +1394,20 @@ impl App {
             self.toast(
                 lang.pick("儿童模式下无法执行此操作", "This action is blocked in Kids Mode").into(),
                 ToastKind::Warn,
+            );
+            return;
+        }
+        // Checked before the generic permission_denied branch: a lockout carries
+        // no permission name, and the fix is a restart, not a settings toggle.
+        if err.is_lockout() {
+            self.toast(
+                lang
+                    .pick(
+                        "本次确认未通过，重启掌机前无法再确认。请重启后重试：先按确认条上画出的 3 个方向键，最后再按 A",
+                        "The confirmation was not accepted; none is possible before a restart. Restart the handheld, then press the 3 directions shown on the bar first and A last",
+                    )
+                    .into(),
+                ToastKind::Error,
             );
             return;
         }
@@ -1716,6 +1740,18 @@ mod tests {
                 SlotSpec { asset: "bios".into(), kind: "file".into() },
             ],
         }
+    }
+
+    #[test]
+    fn toast_stays_longer_for_instructions_than_for_status() {
+        // Short status line stays close to the old 4 s (a few chars add a fraction).
+        assert!(App::toast_seconds("已取消安装") < 4.5);
+        // The lockout hint is ~50 chars: must be readable, and capped.
+        let hint = "本次确认未通过，重启掌机前无法再确认。请重启后重试：先按确认条上画出的 3 个方向键，最后再按 A";
+        assert!(hint.chars().count() > 40);
+        let secs = App::toast_seconds(hint);
+        assert!(secs >= 7.0, "lockout hint only shows for {secs}s");
+        assert_eq!(App::toast_seconds(&"x".repeat(2000)), 11.0);
     }
 
     #[test]

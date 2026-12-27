@@ -13,8 +13,12 @@ use std::time::{Duration, Instant};
 
 pub const ENV: &str = "GIZLET_HOST_SOCK";
 
-/// Required permissions for core installer functionality.
-pub const CORE_PERMISSIONS: [&str; 4] = ["apps.read", "apps.launch", "assets.scan", "store.install"];
+/// Permissions the installer needs. `system.open` is how the only install path
+/// on a device without a confirmation overlay (older 353V firmware) is reached:
+/// the Launcher's own Store page. It is checked at startup together with the
+/// rest, so the player is told before pressing Install, not after it fails.
+pub const CORE_PERMISSIONS: [&str; 5] =
+    ["apps.read", "apps.launch", "assets.scan", "store.install", "system.open"];
 
 const FAST_TIMEOUT: Duration = Duration::from_secs(15);
 const SLOW_TIMEOUT: Duration = Duration::from_secs(300);
@@ -60,6 +64,15 @@ impl HostError {
 
     pub fn is_kids_blocked(&self) -> bool {
         self.code == "kids_mode_blocked"
+    }
+
+    /// The confirmation bar showed three directions and the player entered
+    /// something else (usually A right away). The Launcher then refuses every
+    /// later confirmation from this app until the handheld restarts; it reports
+    /// that as `permission_denied` with no `permission` field, so without this
+    /// check it reads like a generic failure in English.
+    pub fn is_lockout(&self) -> bool {
+        self.code == "permission_denied" && self.message.contains("not answered with the sequence")
     }
 }
 
@@ -1205,6 +1218,47 @@ mod tests {
         let other = HostError { code: "io_error".into(), message: "store.install timed out".into(), permission: None };
         assert!(!other.is_cancelled());
         assert!(!other.is_overlay_unavailable());
+    }
+
+    #[test]
+    fn lockout_is_told_apart_from_a_missing_permission() {
+        let locked = HostError {
+            code: "permission_denied".into(),
+            message: "store.install is not allowed: the confirmation was not answered with the \
+                      sequence it showed, so nothing was done; io.gizlet.installer-port-353v \
+                      cannot ask for another confirmation until the handheld restarts"
+                .into(),
+            permission: None,
+        };
+        assert!(locked.is_permission_denied());
+        assert!(locked.is_lockout());
+
+        // A plain missing permission carries the permission name instead.
+        let missing = HostError {
+            code: "permission_denied".into(),
+            message: "store.install is not allowed".into(),
+            permission: Some("store.install".into()),
+        };
+        assert!(missing.is_permission_denied());
+        assert!(!missing.is_lockout());
+
+        let other = HostError { code: "user_cancelled".into(), message: "declined".into(), permission: None };
+        assert!(!other.is_lockout());
+    }
+
+    #[test]
+    fn core_permissions_cover_the_store_fallback() {
+        // Every permission an action is gated on must also be reported at startup.
+        assert!(CORE_PERMISSIONS.contains(&"system.open"));
+        assert!(CORE_PERMISSIONS.contains(&"store.install"));
+        let hello = HelloInfo {
+            capabilities: ["apps.read", "apps.launch", "assets.scan", "store.install"]
+                .map(String::from)
+                .into_iter()
+                .collect(),
+            ..HelloInfo::default()
+        };
+        assert_eq!(hello.missing_core_permissions(), vec!["system.open".to_string()]);
     }
 
     #[test]
